@@ -3,7 +3,7 @@
 set -e
 
 MODDIR=${0%/*}
-if [ "$ZYGISK_ENABLED" ]; then
+if [ "$ZYGISK_ENABLED" ] && [ "$(which magisk)" ]; then
   exit 0
 fi
 
