@@ -78,6 +78,10 @@
       "autoDetachInit": {
         "title": "Auto-detach from init",
         "description": "Detach ptrace from PID 1 once zygote injection completes (takes effect on reboot)"
+      },
+      "cleanAppMounts": {
+        "title": "Clean mounts for all apps",
+        "description": "Use a clean mount namespace for non-root apps without disabling Zygisk modules"
       }
     },
     "mini_settings_language": {

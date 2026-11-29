@@ -83,10 +83,13 @@ export async function load() {
   const rz_zygote_next_status = document.getElementById('rz_zygote_next_status')
   const rz_auto_detach_switch = document.getElementById('rz_auto_detach_switch')
   const rz_auto_detach_status = document.getElementById('rz_auto_detach_status')
+  const rz_clean_app_mns_switch = document.getElementById('rz_clean_app_mns_switch')
+  const rz_clean_app_mns_status = document.getElementById('rz_clean_app_mns_status')
 
   let anonTouched = false
   let zygoteNextTouched = false
   let autoDetachTouched = false
+  let cleanAppMnsTouched = false
 
   if (rz_anon_mem_switch) {
     utils.addListener(rz_anon_mem_switch, 'change', async () => {
@@ -178,6 +181,36 @@ export async function load() {
     })
   }
 
+  if (rz_clean_app_mns_switch) {
+    utils.addListener(rz_clean_app_mns_switch, 'change', async () => {
+      cleanAppMnsTouched = true
+      const wantEnabled = rz_clean_app_mns_switch.checked
+      try {
+        const cmd = wantEnabled
+          ? 'touch /data/adb/rezygisk_clean_app_mns && chmod 644 /data/adb/rezygisk_clean_app_mns'
+          : 'rm -f /data/adb/rezygisk_clean_app_mns'
+        const res = await exec(cmd)
+        if (!res || res.errno !== 0) {
+          if (!rz_clean_app_mns_switch.id.startsWith('page_')) {
+            rz_clean_app_mns_switch.checked = !wantEnabled
+          }
+          toast('Failed to update Clean mounts for all apps setting')
+          return
+        }
+
+        if (rz_clean_app_mns_status && !rz_clean_app_mns_status.id.startsWith('page_')) {
+          rz_clean_app_mns_status.textContent = wantEnabled ? '[Active]' : '[Off]'
+        }
+        toast('Applies immediately to newly launched apps')
+      } catch (_) {
+        if (!rz_clean_app_mns_switch.id.startsWith('page_')) {
+          rz_clean_app_mns_switch.checked = !wantEnabled
+        }
+        toast('Failed to update Clean mounts for all apps setting')
+      }
+    })
+  }
+
   if (rz_anon_mem_switch) {
     try {
       const check = await exec('[ -f /data/adb/rezygisk_anon_mem ] && echo 1 || echo 0')
@@ -249,6 +282,23 @@ export async function load() {
     } catch (_) {
       if (!rz_auto_detach_switch.id.startsWith('page_') && !autoDetachTouched) {
         rz_auto_detach_switch.checked = false
+      }
+    }
+  }
+
+  if (rz_clean_app_mns_switch) {
+    try {
+      const check = await exec('[ -f /data/adb/rezygisk_clean_app_mns ] && echo 1 || echo 0')
+      const enabled = (check.stdout || '').trim() === '1'
+      if (!rz_clean_app_mns_switch.id.startsWith('page_') && !cleanAppMnsTouched) {
+        rz_clean_app_mns_switch.checked = enabled
+      }
+      if (rz_clean_app_mns_status && !rz_clean_app_mns_status.id.startsWith('page_') && !cleanAppMnsTouched) {
+        rz_clean_app_mns_status.textContent = enabled ? '[Active]' : '[Off]'
+      }
+    } catch (_) {
+      if (!rz_clean_app_mns_switch.id.startsWith('page_') && !cleanAppMnsTouched) {
+        rz_clean_app_mns_switch.checked = false
       }
     }
   }

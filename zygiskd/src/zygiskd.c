@@ -482,6 +482,11 @@ void zygiskd_start(char *restrict argv[]) {
           if (uid_should_umount(uid, (const char *const)process)) {
             flags |= PROCESS_ON_DENYLIST;
           }
+          if ((flags & PROCESS_GRANTED_ROOT) == 0 &&
+              uid >= 10000 &&
+              access("/data/adb/rezygisk_clean_app_mns", F_OK) == 0) {
+            flags |= PROCESS_CLEAN_MNS;
+          }
         }
 
         switch (impl.impl) {

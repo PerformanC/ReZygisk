@@ -1250,17 +1250,20 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
              fail closed and treat it as DenyListed. */
   if (isolated_unresolved && (ctx->info_flags & PROCESS_IS_MANAGER) == 0)
     ctx->info_flags |= PROCESS_ON_DENYLIST;
+  bool in_denylist = (ctx->info_flags & PROCESS_ON_DENYLIST) == PROCESS_ON_DENYLIST;
+  bool clean_mns = in_denylist || (ctx->info_flags & PROCESS_CLEAN_MNS) == PROCESS_CLEAN_MNS;
+
   /* INFO: To ensure we are really using a clean mount namespace, we use
               the first process it as reference for clean mount namespace,
               before it even does something, so that it will be clean yet
               with expected mounts.
 
            To avoid duplication, we will bypass this update_mnt_ns if we
-             are going to execute it later, as the app will be in the
-             denylist.
+             are going to execute it later, as the app will receive a clean
+             mount namespace anyway.
   */
   if ((ctx->info_flags & PROCESS_IS_FIRST_STARTED) == PROCESS_IS_FIRST_STARTED &&
-      (ctx->info_flags & PROCESS_ON_DENYLIST) == 0 &&
+      !clean_mns &&
       (ctx->info_flags & PROCESS_IS_MANAGER) == 0
   ) {
     update_mnt_ns(Clean, true);
@@ -1295,9 +1298,8 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
            Knowing this, we update the mns before execution, so that they can still
              make changes to mounts in DenyListed processes without being reverted.
   */
-  bool in_denylist = (ctx->info_flags & PROCESS_ON_DENYLIST) == PROCESS_ON_DENYLIST;
-  if (in_denylist) {
-    FLAG_SET(ctx, DO_REVERT_UNMOUNT);
+  if (clean_mns) {
+    if (in_denylist) FLAG_SET(ctx, DO_REVERT_UNMOUNT);
     update_mnt_ns(Clean, false);
   }
 
@@ -1314,7 +1316,7 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
               modules are loaded and executed, so that the modules can have
               the chance to request it.
   */
-  if (!in_denylist && FLAG_GET(ctx, DO_REVERT_UNMOUNT))
+  if (!clean_mns && FLAG_GET(ctx, DO_REVERT_UNMOUNT))
     update_mnt_ns(Clean, false);
 }
 
