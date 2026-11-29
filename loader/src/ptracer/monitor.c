@@ -1,3 +1,5 @@
+#include <ctype.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,11 +45,13 @@ static void maybe_auto_detach_init(void);
 static void zygote64_exit_callback(void);
 static void zygote32_exit_callback(void);
 static void zygote_poll_timer_callback(void);
+static void soft_reboot_nudge_callback(void);
 
 const char *monitor_stop_reason = NULL;
 static bool zygote_next_cleaned = false;
 static pid_t zygote_next_pid = -1;
 static int zygote_poll_timer_fd = -1;
+static int soft_reboot_nudge_fd = -1;
 
 struct environment_information {
   char *root_impl;
@@ -406,6 +410,116 @@ static void maybe_reset_zygote_next_state(void) {
   }
 }
 
+static void cancel_soft_reboot_nudge(void) {
+  if (soft_reboot_nudge_fd >= 0) {
+    if (monitor_epoll_fd >= 0) {
+      epoll_ctl(monitor_epoll_fd, EPOLL_CTL_DEL, soft_reboot_nudge_fd, NULL);
+    }
+    close(soft_reboot_nudge_fd);
+    soft_reboot_nudge_fd = -1;
+  }
+}
+
+static void schedule_soft_reboot_nudge(void) {
+  cancel_soft_reboot_nudge();
+
+  int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+  if (tfd == -1) {
+    PLOGE("timerfd_create for soft-reboot nudge");
+    return;
+  }
+
+  /* One-shot 2s timer: if init forked the new zygote in the 1ms window before
+     PTRACE_SEIZE completed, nudge it once while monitor is already tracing init. */
+  struct itimerspec its = {
+    .it_interval = { .tv_sec = 0, .tv_nsec = 0 },
+    .it_value = { .tv_sec = 2, .tv_nsec = 0 }
+  };
+  if (timerfd_settime(tfd, 0, &its, NULL) == -1) {
+    PLOGE("timerfd_settime for soft-reboot nudge");
+    close(tfd);
+    return;
+  }
+
+  if (!monitor_events_register_event(soft_reboot_nudge_callback, tfd, EPOLLIN)) {
+    close(tfd);
+    return;
+  }
+
+  soft_reboot_nudge_fd = tfd;
+}
+
+static pid_t find_init_child_by_cmdline(const char *target_name) {
+  DIR *dir = opendir("/proc");
+  if (!dir) return -1;
+
+  pid_t found = -1;
+  struct dirent *de;
+  while ((de = readdir(dir)) != NULL) {
+    if (!isdigit((unsigned char)de->d_name[0])) continue;
+    pid_t pid = (pid_t)atoi(de->d_name);
+    if (pid <= 1) continue;
+
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/cmdline", pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) continue;
+
+    char cmd[64] = { 0 };
+    ssize_t n = read(fd, cmd, sizeof(cmd) - 1);
+    close(fd);
+    if (n <= 0 || strcmp(cmd, target_name) != 0) continue;
+
+    /* Confirm direct child of init (PPid == 1) */
+    snprintf(path, sizeof(path), "/proc/%d/status", pid);
+    FILE *fp = fopen(path, "r");
+    if (!fp) continue;
+    char line[128];
+    bool is_init_child = false;
+    while (fgets(line, sizeof(line), fp) != NULL) {
+      if (strncmp(line, "PPid:", 5) == 0) {
+        is_init_child = (atoi(line + 5) == 1);
+        break;
+      }
+    }
+    fclose(fp);
+
+    if (is_init_child) {
+      found = pid;
+      break;
+    }
+  }
+
+  closedir(dir);
+  return found;
+}
+
+static void soft_reboot_nudge_callback(void) {
+  uint64_t expirations = 0;
+  if (soft_reboot_nudge_fd >= 0) {
+    while (read(soft_reboot_nudge_fd, &expirations, sizeof(expirations)) == (ssize_t)sizeof(expirations)) {}
+  }
+  cancel_soft_reboot_nudge();
+
+  if (tracing_state != TRACING) return;
+
+  if (status64.supported && !status64.zygote_injected && status64.zygote_pid <= 0) {
+    pid_t missed = find_init_child_by_cmdline("zygote64");
+    if (missed > 0) {
+      LOGI("Soft-reboot race: missed zygote64 (pid %d) before PTRACE_SEIZE; restarting it under ptrace", missed);
+      kill(missed, SIGKILL);
+    }
+  }
+
+  if (status32.supported && !status32.zygote_injected && status32.zygote_pid <= 0) {
+    pid_t missed = find_init_child_by_cmdline("zygote");
+    if (missed > 0) {
+      LOGI("Soft-reboot race: missed zygote32 (pid %d) before PTRACE_SEIZE; restarting it under ptrace", missed);
+      kill(missed, SIGKILL);
+    }
+  }
+}
+
 static void handle_zygote_exit(struct rezygiskd_status *status, const char *abi_str) {
   pid_t dead_pid = status->zygote_pid;
   unwatch_zygote_pid(status);
@@ -425,6 +539,7 @@ static void handle_zygote_exit(struct rezygiskd_status *status, const char *abi_
     tracing_state = TRACING;
 
     update_status(NULL);
+    schedule_soft_reboot_nudge();
   } else if (tracing_state == STOPPING && monitor_stop_reason && strcmp(monitor_stop_reason, "auto-detached") == 0) {
     LOGI("Watched Zygote%s (pid %d) exited during auto-detach, resuming tracing", abi_str, dead_pid);
 
@@ -434,6 +549,7 @@ static void handle_zygote_exit(struct rezygiskd_status *status, const char *abi_
     tracing_state = TRACING;
 
     update_status(NULL);
+    schedule_soft_reboot_nudge();
   } else {
     LOGD("Watched Zygote%s (pid %d) exited (tracing_state=%d)", abi_str, dead_pid, tracing_state);
     status->zygote_injected = false;
@@ -1474,6 +1590,7 @@ void init_monitor() {
   sigchld_listener_stop();
   unwatch_zygote_pid(&status64);
   unwatch_zygote_pid(&status32);
+  cancel_soft_reboot_nudge();
   if (zygote_poll_timer_fd >= 0) {
     close(zygote_poll_timer_fd);
     zygote_poll_timer_fd = -1;
