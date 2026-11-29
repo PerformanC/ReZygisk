@@ -40,10 +40,49 @@ struct rzd_info_payload {
 
 #define PATH_MODULES_DIR "/data/adb/modules"
 #define TMP_PATH "/data/adb/rezygisk"
-#define CONTROLLER_SOCKET TMP_PATH "/init_monitor"
-#define PATH_CP_NAME TMP_PATH "/" LP_SELECT("cp32.sock", "cp64.sock")
+#define CONTROLLER_SOCKET get_controller_socket_path()
+#define PATH_CP_NAME get_cp_socket_path()
 #define ZYGISKD_FILE PATH_MODULES_DIR "/rezygisk/bin/zygiskd" LP_SELECT("32", "64")
 #define ZYGISKD_PATH "/data/adb/modules/rezygisk/bin/zygiskd" LP_SELECT("32", "64")
+
+static const char *get_socket_sid(void) {
+  static char cached_sid[32];
+  static bool sid_checked = false;
+
+  if (!sid_checked) {
+    sid_checked = true;
+    FILE *fp = fopen(TMP_PATH "/.sid", "r");
+    if (fp) {
+      if (fgets(cached_sid, sizeof(cached_sid), fp)) {
+        size_t len = strcspn(cached_sid, "\r\n");
+        cached_sid[len] = '\0';
+      }
+      fclose(fp);
+    }
+  }
+
+  return cached_sid;
+}
+
+static const char *get_controller_socket_path(void) {
+  static char path[108];
+  if (path[0] == '\0') {
+    const char *sid = get_socket_sid();
+    if (sid[0] != '\0') snprintf(path, sizeof(path), TMP_PATH "/%s_m", sid);
+    else snprintf(path, sizeof(path), TMP_PATH "/init_monitor");
+  }
+  return path;
+}
+
+static const char *get_cp_socket_path(void) {
+  static char path[108];
+  if (path[0] == '\0') {
+    const char *sid = get_socket_sid();
+    if (sid[0] != '\0') snprintf(path, sizeof(path), TMP_PATH "/%s" LP_SELECT("_3", "_6"), sid);
+    else snprintf(path, sizeof(path), TMP_PATH "/" LP_SELECT("cp32.sock", "cp64.sock"));
+  }
+  return path;
+}
 
 #ifdef __aarch64__
   #define ARCH_STR "arm64-v8a"

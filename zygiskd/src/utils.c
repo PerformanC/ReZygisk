@@ -733,6 +733,19 @@ bool umount_root(struct root_impl impl) {
   return true;
 }
 
+static void lock_clean_mns_propagation(void) {
+  static const char *const paths[] = {
+    "/apex", "/system", "/vendor", "/product", "/system_ext"
+  };
+
+  for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+    if (mount(NULL, paths[i], NULL, MS_REC | MS_PRIVATE, NULL) == -1 &&
+        errno != ENOENT && errno != EINVAL) {
+      LOGW("Failed to set MS_PRIVATE on %s: %s", paths[i], strerror(errno));
+    }
+  }
+}
+
 int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl impl) {
   static int clean_namespace_fd = -1;
   static int mounted_namespace_fd = -1;
@@ -783,6 +796,8 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
 
         goto finalize_mns_fork;
       }
+
+      lock_clean_mns_propagation();
     }
 
     if (write_uint8_t(socket_child, 1) == -1) {

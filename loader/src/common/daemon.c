@@ -13,6 +13,30 @@
 #include "daemon.h"
 
 #define SOCKET_FILE_NAME LP_SELECT("cp32", "cp64") ".sock"
+#define SOCKET_SUFFIX LP_SELECT("_3", "_6")
+
+static void get_daemon_socket_path(char *out, size_t out_size) {
+  static char cached_sid[32];
+  static bool sid_checked = false;
+
+  if (!sid_checked) {
+    sid_checked = true;
+    FILE *fp = fopen(TMP_PATH "/.sid", "r");
+    if (fp) {
+      if (fgets(cached_sid, sizeof(cached_sid), fp)) {
+        size_t len = strcspn(cached_sid, "\r\n");
+        cached_sid[len] = '\0';
+      }
+      fclose(fp);
+    }
+  }
+
+  if (cached_sid[0] != '\0') {
+    snprintf(out, out_size, TMP_PATH "/%s" SOCKET_SUFFIX, cached_sid);
+  } else {
+    snprintf(out, out_size, TMP_PATH "/" SOCKET_FILE_NAME);
+  }
+}
 
 static int rezygiskd_connect(uint8_t retry) {
   struct sockaddr_un addr = {
@@ -25,7 +49,7 @@ static int rezygiskd_connect(uint8_t retry) {
     Sources:
      - https://pubs.opengroup.org/onlinepubs/009696699/basedefs/sys/un.h.html
   */
-  strcpy(addr.sun_path, TMP_PATH "/" SOCKET_FILE_NAME);
+  get_daemon_socket_path(addr.sun_path, sizeof(addr.sun_path));
 
   retry++;
   while (--retry) {

@@ -171,9 +171,18 @@ static void clean_zygote_next_mount_ns(pid_t pid) {
     if (ns_fd >= 0) {
       if (setns(ns_fd, CLONE_NEWNS) == 0) {
         /* INFO: Make root slave so unmounts never propagate back to init,
-                   while still receiving future vold/system mounts. */
+                   while still receiving future vold/system mounts. Then lock
+                   system/apex subtrees private so late root bind mounts cannot
+                   propagate into zygote_next. */
         if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) == 0) {
           unmount_root_mounts_in_current_ns();
+
+          static const char *const priv_paths[] = {
+            "/apex", "/system", "/vendor", "/product", "/system_ext"
+          };
+          for (size_t i = 0; i < sizeof(priv_paths) / sizeof(priv_paths[0]); i++) {
+            mount(NULL, priv_paths[i], NULL, MS_REC | MS_PRIVATE, NULL);
+          }
         }
       }
       close(ns_fd);
@@ -280,6 +289,33 @@ void monitor_events_loop() {
 
 int monitor_sock_fd;
 
+static size_t format_monitor_socket_path(char *out, size_t out_size) {
+  static char cached_sid[32];
+  static bool sid_checked = false;
+
+  if (!sid_checked) {
+    sid_checked = true;
+    char sid_path[PATH_MAX];
+    snprintf(sid_path, sizeof(sid_path), "%s/.sid", rezygiskd_get_path());
+    FILE *fp = fopen(sid_path, "r");
+    if (fp) {
+      if (fgets(cached_sid, sizeof(cached_sid), fp)) {
+        size_t len = strcspn(cached_sid, "\r\n");
+        cached_sid[len] = '\0';
+      }
+      fclose(fp);
+    }
+  }
+
+  int n;
+  if (cached_sid[0] != '\0') {
+    n = snprintf(out, out_size, "%s/%s_m", rezygiskd_get_path(), cached_sid);
+  } else {
+    n = snprintf(out, out_size, "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  }
+  return (n > 0 && (size_t)n < out_size) ? (size_t)n : (out_size - 1);
+}
+
 bool rezygiskd_listener_init() {
   monitor_sock_fd = socket(PF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
   if (monitor_sock_fd == -1) {
@@ -293,7 +329,7 @@ bool rezygiskd_listener_init() {
     .sun_path = { 0 }
   };
 
-  size_t sun_path_len = sprintf(addr.sun_path, "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  size_t sun_path_len = format_monitor_socket_path(addr.sun_path, sizeof(addr.sun_path));
 
   socklen_t socklen = sizeof(sa_family_t) + sun_path_len;
   if (bind(monitor_sock_fd, (struct sockaddr *)&addr, socklen) == -1) {
@@ -1218,7 +1254,7 @@ int send_control_command(enum rezygiskd_command cmd) {
     .sun_path = { 0 }
   };
 
-  size_t sun_path_len = snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  size_t sun_path_len = format_monitor_socket_path(addr.sun_path, sizeof(addr.sun_path));
 
   socklen_t socklen = sizeof(sa_family_t) + sun_path_len;
 
