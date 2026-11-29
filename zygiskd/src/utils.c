@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <inttypes.h>
 
 #include <fcntl.h>
 #include <poll.h>
@@ -746,35 +747,46 @@ static void lock_clean_mns_propagation(void) {
   }
 }
 
-static size_t count_root_adb_mounts(void) {
+static uint64_t hash_root_mounts(void) {
   FILE *fp = fopen("/proc/self/mountinfo", "r");
   if (!fp) return 0;
 
-  size_t count = 0;
+  uint64_t hash = 14695981039346656037ULL;
   char line[PATH_MAX];
   while (fgets(line, sizeof(line), fp) != NULL) {
-    if (strstr(line, " /adb/") != NULL) count++;
+    if (strstr(line, " /adb/") != NULL ||
+        strstr(line, "/data/adb/modules") != NULL ||
+        strstr(line, " KSU ") != NULL ||
+        strstr(line, " magisk ") != NULL ||
+        strstr(line, " APatch ") != NULL ||
+        strstr(line, " worker ") != NULL) {
+      for (const unsigned char *p = (const unsigned char *)line; *p != '\0'; p++) {
+        hash ^= (uint64_t)(*p);
+        hash *= 1099511628211ULL;
+      }
+    }
   }
 
   fclose(fp);
-  return count;
+  return hash;
 }
 
 int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl impl) {
   static int clean_namespace_fd = -1;
   static int mounted_namespace_fd = -1;
-  static size_t clean_mns_adb_count = 0;
+  static uint64_t clean_mns_hash = 0;
+  static bool clean_mns_hash_valid = false;
 
-  size_t cur_adb = 0;
+  uint64_t cur_hash = 0;
+  int old_clean_fd = -1;
   if (mns_state == Clean) {
-    cur_adb = count_root_adb_mounts();
+    cur_hash = hash_root_mounts();
     if (clean_namespace_fd != -1) {
-      if (cur_adb <= clean_mns_adb_count) return clean_namespace_fd;
+      if (clean_mns_hash_valid && cur_hash == clean_mns_hash) return clean_namespace_fd;
 
-      LOGI("Refreshing clean mount namespace after late /adb/ mount (%zu -> %zu)",
-           clean_mns_adb_count, cur_adb);
-      close(clean_namespace_fd);
-      clean_namespace_fd = -1;
+      LOGI("Refreshing clean mount namespace after root mount change (0x%" PRIx64 " -> 0x%" PRIx64 ")",
+           clean_mns_hash, cur_hash);
+      old_clean_fd = clean_namespace_fd;
     }
   }
   if (mns_state == Mounted && mounted_namespace_fd != -1) return mounted_namespace_fd;
@@ -783,7 +795,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == -1) {
     LOGE("socketpair: %s", strerror(errno));
 
-    return -1;
+    return old_clean_fd;
   }
 
   int socket_parent = sockets[0];
@@ -796,7 +808,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     close(socket_parent);
     close(socket_child);
 
-    return -1;
+    return old_clean_fd;
   }
 
   if (fork_pid == 0) {
@@ -864,7 +876,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     close(socket_parent);
     waitpid(fork_pid, NULL, 0);
 
-    return -1;
+    return old_clean_fd;
   }
 
   if (!has_succeeded) {
@@ -873,20 +885,20 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     close(socket_parent);
     waitpid(fork_pid, NULL, 0);
 
-    return -1;
+    return old_clean_fd;
   }
 
   char ns_path[PATH_MAX];
   snprintf(ns_path, PATH_MAX, "/proc/%d/ns/mnt", fork_pid);
 
-  int ns_fd = open(ns_path, O_RDONLY);
+  int ns_fd = open(ns_path, O_RDONLY | O_CLOEXEC);
   if (ns_fd == -1) {
     LOGE("open: %s", strerror(errno));
 
     close(socket_parent);
     waitpid(fork_pid, NULL, 0);
 
-    return -1;
+    return old_clean_fd;
   }
 
   uint8_t opened_signal = 1;
@@ -897,7 +909,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     close(socket_parent);
     waitpid(fork_pid, NULL, 0);
 
-    return -1;
+    return old_clean_fd;
   }
 
   if (close(socket_parent) == -1) {
@@ -906,7 +918,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     close(ns_fd);
     waitpid(fork_pid, NULL, 0);
 
-    return -1;
+    return old_clean_fd;
   }
 
   if (waitpid(fork_pid, NULL, 0) == -1) {
@@ -914,12 +926,14 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
 
     close(ns_fd);
 
-    return -1;
+    return old_clean_fd;
   }
 
   if (mns_state == Clean) {
     clean_namespace_fd = ns_fd;
-    clean_mns_adb_count = cur_adb;
+    clean_mns_hash = cur_hash;
+    clean_mns_hash_valid = true;
+    if (old_clean_fd != -1) close(old_clean_fd);
   } else if (mns_state == Mounted) {
     mounted_namespace_fd = ns_fd;
   }
