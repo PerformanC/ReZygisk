@@ -19,6 +19,24 @@
           "notInjected": "Não Injetado",
           "unknown": "Desconhecido"
         }
+      },
+      "stealth": {
+        "title": "Furtividade e Diagnóstico",
+        "initTracerPid": "init TracerPid",
+        "anonymousMemory": "Memória Anônima",
+        "cleanAppMounts": "Montagens Limpas de Apps",
+        "zygoteNext": "zygote_next",
+        "randomizedSockets": "Sockets Aleatórios",
+        "status": {
+          "detached": "Desanexado",
+          "tracing": "Rastreando",
+          "active": "Ativo",
+          "off": "Desativado",
+          "rebootRequired": "Reinicialização necessária",
+          "cleaned": "Limpo",
+          "exposed": "Exposto",
+          "notPresent": "Não presente"
+        }
       }
     },
     "actions": {
@@ -30,7 +48,8 @@
           "stopping": "Parando",
           "stopped": "Parado",
           "exiting": "Desligando",
-          "unknown": "Desconhecido"
+          "unknown": "Desconhecido",
+          "autoDetached": "Desanexado automaticamente"
         },
         "button": {
           "start": "Iniciar",

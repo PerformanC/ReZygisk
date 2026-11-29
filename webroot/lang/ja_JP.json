@@ -19,6 +19,24 @@
           "notInjected": "未インジェクト",
           "unknown": "不明"
         }
+      },
+      "stealth": {
+        "title": "ステルスと診断",
+        "initTracerPid": "init TracerPid",
+        "anonymousMemory": "匿名メモリ",
+        "cleanAppMounts": "アプリマウントのクリーン化",
+        "zygoteNext": "zygote_next",
+        "randomizedSockets": "ランダム化ソケット",
+        "status": {
+          "detached": "デタッチ済み",
+          "tracing": "トレース中",
+          "active": "有効",
+          "off": "オフ",
+          "rebootRequired": "再起動が必要",
+          "cleaned": "クリーン済み",
+          "exposed": "露出",
+          "notPresent": "未検出"
+        }
       }
     },
     "actions": {
@@ -30,7 +48,8 @@
           "stopping": "停止中",
           "stopped": "停止済み",
           "exiting": "終了中",
-          "unknown": "不明"
+          "unknown": "不明",
+          "autoDetached": "自動デタッチ済み"
         },
         "button": {
           "start": "開始",

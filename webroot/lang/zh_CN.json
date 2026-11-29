@@ -19,6 +19,24 @@
           "notInjected": "未注入",
           "unknown": "未知"
         }
+      },
+      "stealth": {
+        "title": "隐匿与诊断",
+        "initTracerPid": "init TracerPid",
+        "anonymousMemory": "匿名内存",
+        "cleanAppMounts": "清理应用挂载",
+        "zygoteNext": "zygote_next",
+        "randomizedSockets": "随机化 Socket",
+        "status": {
+          "detached": "已分离",
+          "tracing": "追踪中",
+          "active": "已启用",
+          "off": "已关闭",
+          "rebootRequired": "需要重启",
+          "cleaned": "已清理",
+          "exposed": "已暴露",
+          "notPresent": "不存在"
+        }
       }
     },
     "actions": {
@@ -30,7 +48,8 @@
           "stopping": "正在停止",
           "stopped": "已停止",
           "exiting": "正在退出",
-          "unknown": "未知"
+          "unknown": "未知",
+          "autoDetached": "已自动分离"
         },
         "button": {
           "start": "启动",

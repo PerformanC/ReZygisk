@@ -19,6 +19,24 @@
           "notInjected": "لم يتم الحقن",
           "unknown": "غير معروف"
         }
+      },
+      "stealth": {
+        "title": "التخفي والتشخيص",
+        "initTracerPid": "init TracerPid",
+        "anonymousMemory": "الذاكرة المجهولة",
+        "cleanAppMounts": "تنظيف نقاط تحميل التطبيقات",
+        "zygoteNext": "zygote_next",
+        "randomizedSockets": "مقابس عشوائية",
+        "status": {
+          "detached": "مفصول",
+          "tracing": "قيد التتبع",
+          "active": "نشط",
+          "off": "متوقف",
+          "rebootRequired": "يلزم إعادة التشغيل",
+          "cleaned": "نظيف",
+          "exposed": "مكشوف",
+          "notPresent": "غير موجود"
+        }
       }
     },
     "actions": {
@@ -30,7 +48,8 @@
           "stopping": "جارٍ الإيقاف",
           "stopped": "متوقف",
           "exiting": "جارٍ الخروج",
-          "unknown": "غير معروف"
+          "unknown": "غير معروف",
+          "autoDetached": "فصل تلقائي"
         },
         "button": {
           "start": "تشغيل",

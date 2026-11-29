@@ -31,8 +31,9 @@
 void *start_addr = NULL;
 size_t block_size = 0;
 
-dev_t self_dev;
-ino_t self_ino;
+dev_t self_dev = 0;
+ino_t self_ino = 0;
+char *self_path = NULL;
 
 /* INFO: Flag indices */
 enum {
@@ -335,6 +336,8 @@ DCL_HOOK_FUNC(int, pthread_attr_setstacksize, void *target, size_t size) {
                free it when we are really before our unmap. */
     free(zygisk_modules);
     zygisk_modules = NULL;
+    free(self_path);
+    self_path = NULL;
 
     plti_deinit(&plti_ctx);
 
@@ -523,7 +526,7 @@ static struct maps_info *get_loaded_libraries(void) {
   dl_iterate_phdr(collect_dl_libs, maps);
 
   /* INFO: 2.: ReZygisk itself (loaded via RCSOLoader) */
-  if (start_addr && block_size > 0 && self_dev) {
+  if (start_addr && block_size > 0 && self_dev && self_path) {
     struct map_entry *new_maps = realloc(maps->maps, (maps->length + 1) * sizeof(struct map_entry));
     if (!new_maps) {
       LOGE("Failed to reallocate memory for maps");
@@ -542,7 +545,7 @@ static struct maps_info *get_loaded_libraries(void) {
       .inode = self_ino,
       .perms = PROT_READ,
       .is_private = true,
-      .path = strdup("/data/adb/modules/rezygisk/lib" LP_SELECT("", "64") "/libzygisk.so")
+      .path = strdup(self_path)
     };
     if (!maps->maps[maps->length - 1].path) {
       LOGE("Failed to duplicate path for ReZygisk");

@@ -19,6 +19,24 @@
           "notInjected": "Chưa can thiệp",
           "unknown": "Không xác định"
         }
+      },
+      "stealth": {
+        "title": "Ẩn danh & Chẩn đoán",
+        "initTracerPid": "init TracerPid",
+        "anonymousMemory": "Bộ nhớ ẩn danh",
+        "cleanAppMounts": "Dọn gắn kết ứng dụng",
+        "zygoteNext": "zygote_next",
+        "randomizedSockets": "Socket ngẫu nhiên",
+        "status": {
+          "detached": "Đã tách",
+          "tracing": "Đang theo dõi",
+          "active": "Hoạt động",
+          "off": "Tắt",
+          "rebootRequired": "Cần khởi động lại",
+          "cleaned": "Đã dọn",
+          "exposed": "Bị lộ",
+          "notPresent": "Không có"
+        }
       }
     },
     "actions": {
@@ -30,7 +48,8 @@
           "stopping": "Đang Dừng",
           "stopped": "Đã Dừng",
           "exiting": "Đã Thoát",
-          "unknown": "Không Xác Định"
+          "unknown": "Không Xác Định",
+          "autoDetached": "Tự động tách"
         },
         "button": {
           "start": "Chạy",

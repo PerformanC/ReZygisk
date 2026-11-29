@@ -696,6 +696,10 @@ bool umount_root(struct root_impl impl) {
     if (strcmp(mount.source, source_name) == 0 || (impl.impl == Magisk && strcmp(mount.source, "worker") == 0)) should_unmount = true;
     if (strncmp(mount.target, "/data/adb/modules", strlen("/data/adb/modules")) == 0) should_unmount = true;
     if (strncmp(mount.root, "/adb/", strlen("/adb/")) == 0) should_unmount = true;
+    if (strcmp(mount.type, "overlay") == 0 &&
+        (strstr(mount.fs_option, "/data/adb") != NULL || strstr(mount.fs_option, "/adb/") != NULL)) {
+      should_unmount = true;
+    }
 
     if (!should_unmount) continue;
 
@@ -736,7 +740,8 @@ bool umount_root(struct root_impl impl) {
 
 static void lock_clean_mns_propagation(void) {
   static const char *const paths[] = {
-    "/apex", "/system", "/vendor", "/product", "/system_ext"
+    "/apex", "/system", "/vendor", "/product", "/system_ext",
+    "/odm", "/oem", "/system_dlkm", "/vendor_dlkm"
   };
 
   for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
@@ -747,14 +752,30 @@ static void lock_clean_mns_propagation(void) {
   }
 }
 
-static uint64_t hash_root_mounts(void) {
-  FILE *fp = fopen("/proc/self/mountinfo", "r");
-  if (!fp) return 0;
+static uint64_t hash_root_mounts(int mountinfo_fd) {
+  FILE *fp = NULL;
+  if (mountinfo_fd >= 0) {
+    if (lseek(mountinfo_fd, 0, SEEK_SET) != (off_t)-1) {
+      int dup_fd = fcntl(mountinfo_fd, F_DUPFD_CLOEXEC, 0);
+      if (dup_fd >= 0) {
+        fp = fdopen(dup_fd, "r");
+        if (fp == NULL) close(dup_fd);
+      }
+    }
+  }
+  if (fp == NULL) {
+    fp = fopen("/proc/self/mountinfo", "r");
+    if (fp == NULL) return 0;
+  }
 
   uint64_t hash = 14695981039346656037ULL;
   char line[PATH_MAX];
   while (fgets(line, sizeof(line), fp) != NULL) {
-    if (strstr(line, " /adb/") != NULL ||
+    const char *ovl = strstr(line, " - overlay ");
+    bool is_overlay_adb = (ovl != NULL &&
+                           (strstr(ovl, "/data/adb") != NULL || strstr(ovl, "/adb/") != NULL));
+    if (is_overlay_adb ||
+        strstr(line, " /adb/") != NULL ||
         strstr(line, "/data/adb/modules") != NULL ||
         strstr(line, " KSU ") != NULL ||
         strstr(line, " magisk ") != NULL ||
@@ -774,18 +795,42 @@ static uint64_t hash_root_mounts(void) {
 int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl impl) {
   static int clean_namespace_fd = -1;
   static int mounted_namespace_fd = -1;
+  static int mountinfo_fd = -1;
   static uint64_t clean_mns_hash = 0;
   static bool clean_mns_hash_valid = false;
+  static bool clean_mns_needs_retry = false;
 
   uint64_t cur_hash = 0;
   int old_clean_fd = -1;
   if (mns_state == Clean) {
-    cur_hash = hash_root_mounts();
+    if (mountinfo_fd == -1) {
+      mountinfo_fd = open("/proc/self/mountinfo", O_RDONLY | O_CLOEXEC);
+    }
+
+    bool need_hash = (clean_namespace_fd == -1 || !clean_mns_hash_valid ||
+                      mountinfo_fd == -1 || clean_mns_needs_retry);
+    if (!need_hash) {
+      struct pollfd pfd = {
+        .fd = mountinfo_fd,
+        .events = POLLPRI,
+        .revents = 0
+      };
+      int pret = poll(&pfd, 1, 0);
+      if (pret == 0) {
+        return clean_namespace_fd;
+      }
+    }
+
+    cur_hash = hash_root_mounts(mountinfo_fd);
     if (clean_namespace_fd != -1) {
-      if (clean_mns_hash_valid && cur_hash == clean_mns_hash) return clean_namespace_fd;
+      if (clean_mns_hash_valid && cur_hash == clean_mns_hash) {
+        clean_mns_needs_retry = false;
+        return clean_namespace_fd;
+      }
 
       LOGI("Refreshing clean mount namespace after root mount change (0x%" PRIx64 " -> 0x%" PRIx64 ")",
            clean_mns_hash, cur_hash);
+      clean_mns_needs_retry = true;
       old_clean_fd = clean_namespace_fd;
     }
   }
@@ -933,6 +978,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     clean_namespace_fd = ns_fd;
     clean_mns_hash = cur_hash;
     clean_mns_hash_valid = true;
+    clean_mns_needs_retry = false;
     if (old_clean_fd != -1) close(old_clean_fd);
   } else if (mns_state == Mounted) {
     mounted_namespace_fd = ns_fd;

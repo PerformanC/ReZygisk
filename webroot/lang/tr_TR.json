@@ -19,6 +19,24 @@
           "notInjected": "Enjekte Edilmedi",
           "unknown": "Bilinmiyor"
         }
+      },
+      "stealth": {
+        "title": "Gizlilik ve Tanılama",
+        "initTracerPid": "init TracerPid",
+        "anonymousMemory": "Anonim Bellek",
+        "cleanAppMounts": "Temiz Uygulama Bağlamaları",
+        "zygoteNext": "zygote_next",
+        "randomizedSockets": "Rastgele Soketler",
+        "status": {
+          "detached": "Ayrıldı",
+          "tracing": "İzleniyor",
+          "active": "Etkin",
+          "off": "Kapalı",
+          "rebootRequired": "Yeniden başlatma gerekli",
+          "cleaned": "Temizlendi",
+          "exposed": "Açıkta",
+          "notPresent": "Mevcut değil"
+        }
       }
     },
     "actions": {
@@ -30,7 +48,8 @@
           "stopping": "Durduruluyor",
           "stopped": "Durduruldu",
           "exiting": "Çıkılıyor",
-          "unknown": "Bilinmiyor"
+          "unknown": "Bilinmiyor",
+          "autoDetached": "Otomatik ayrıldı"
         },
         "button": {
           "start": "Başlat",

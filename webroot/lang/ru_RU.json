@@ -19,6 +19,24 @@
           "notInjected": "Не инъецировано",
           "unknown": "Неизвестно"
         }
+      },
+      "stealth": {
+        "title": "Скрытность и диагностика",
+        "initTracerPid": "init TracerPid",
+        "anonymousMemory": "Анонимная память",
+        "cleanAppMounts": "Чистые монтирования приложений",
+        "zygoteNext": "zygote_next",
+        "randomizedSockets": "Случайные сокеты",
+        "status": {
+          "detached": "Отключён",
+          "tracing": "Отслеживание",
+          "active": "Активно",
+          "off": "Выкл",
+          "rebootRequired": "Требуется перезагрузка",
+          "cleaned": "Очищено",
+          "exposed": "Обнаружено",
+          "notPresent": "Отсутствует"
+        }
       }
     },
     "actions": {
@@ -30,7 +48,8 @@
           "stopping": "Остановка",
           "stopped": "Остановлено",
           "exiting": "Выход",
-          "unknown": "Неизвестно"
+          "unknown": "Неизвестно",
+          "autoDetached": "Автоотключён"
         },
         "button": {
           "pause": "Пауза",

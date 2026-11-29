@@ -19,6 +19,24 @@
           "notInjected": "주입되지 않음",
           "unknown": "알 수 없음"
         }
+      },
+      "stealth": {
+        "title": "은닉 및 진단",
+        "initTracerPid": "init TracerPid",
+        "anonymousMemory": "익명 메모리",
+        "cleanAppMounts": "앱 마운트 정리",
+        "zygoteNext": "zygote_next",
+        "randomizedSockets": "무작위 소켓",
+        "status": {
+          "detached": "분리됨",
+          "tracing": "추적 중",
+          "active": "활성",
+          "off": "꺼짐",
+          "rebootRequired": "재부팅 필요",
+          "cleaned": "정리됨",
+          "exposed": "노출됨",
+          "notPresent": "없음"
+        }
       }
     },
     "actions": {
@@ -30,7 +48,8 @@
           "stopping": "중지 중",
           "stopped": "중지됨",
           "exiting": "종료 중",
-          "unknown": "알 수 없음"
+          "unknown": "알 수 없음",
+          "autoDetached": "자동 분리됨"
         },
         "button": {
           "start": "시작",

@@ -13,8 +13,16 @@
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/system_properties.h>
+#include <sys/timerfd.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+
+#ifndef __NR_pidfd_open
+  #define __NR_pidfd_open 434
+#endif
+#ifndef SYS_pidfd_open
+  #define SYS_pidfd_open __NR_pidfd_open
+#endif
 
 #define ZYGOTE_NEXT_PATH "/system/bin/zygote_next"
 #define CLEAN_ZYGOTE_NEXT_TOGGLE "/data/adb/rezygisk_clean_zygote_next"
@@ -32,9 +40,14 @@
 
 static bool update_status(const char *message);
 static void maybe_auto_detach_init(void);
+static void zygote64_exit_callback(void);
+static void zygote32_exit_callback(void);
+static void zygote_poll_timer_callback(void);
 
 const char *monitor_stop_reason = NULL;
 static bool zygote_next_cleaned = false;
+static pid_t zygote_next_pid = -1;
+static int zygote_poll_timer_fd = -1;
 
 struct environment_information {
   char *root_impl;
@@ -54,9 +67,9 @@ enum ptracer_tracing_state {
 
 enum ptracer_tracing_state tracing_state = TRACING;
 
-static void unmount_root_mounts_in_current_ns(void) {
+static bool unmount_root_mounts_in_current_ns(void) {
   FILE *fp = fopen("/proc/self/mountinfo", "r");
-  if (!fp) return;
+  if (!fp) return false;
 
   char **targets = NULL;
   size_t count = 0;
@@ -65,7 +78,9 @@ static void unmount_root_mounts_in_current_ns(void) {
   while (fgets(line, sizeof(line), fp) != NULL) {
     int root_s = 0, root_e = 0;
     int tgt_s = 0, tgt_e = 0;
+    int fstype_s = 0, fstype_e = 0;
     int src_s = 0, src_e = 0;
+    int opt_s = 0, opt_e = 0;
     unsigned int id, parent, maj, min;
 
     sscanf(line,
@@ -74,16 +89,20 @@ static void unmount_root_mounts_in_current_ns(void) {
       "%n%*s%n "
       "%*s"
       "%*[^-] - "
-      "%*s "
+      "%n%*s%n "
+      "%n%*s%n "
       "%n%*s%n",
       &id, &parent, &maj, &min,
-      &root_s, &root_e, &tgt_s, &tgt_e, &src_s, &src_e);
+      &root_s, &root_e, &tgt_s, &tgt_e,
+      &fstype_s, &fstype_e, &src_s, &src_e, &opt_s, &opt_e);
 
     if (tgt_e <= tgt_s) continue;
 
     size_t root_len = (root_e > root_s) ? (size_t)(root_e - root_s) : 0;
     size_t tgt_len = (size_t)(tgt_e - tgt_s);
+    size_t fstype_len = (fstype_e > fstype_s) ? (size_t)(fstype_e - fstype_s) : 0;
     size_t src_len = (src_e > src_s) ? (size_t)(src_e - src_s) : 0;
+    size_t opt_len = (opt_e > opt_s) ? (size_t)(opt_e - opt_s) : 0;
 
     bool should_unmount = false;
     if (root_len >= 5 && strncmp(line + root_s, "/adb/", 5) == 0) should_unmount = true;
@@ -93,6 +112,12 @@ static void unmount_root_mounts_in_current_ns(void) {
         (src_len == 6 && strncmp(line + src_s, "APatch", 6) == 0) ||
         (src_len == 6 && strncmp(line + src_s, "worker", 6) == 0)) {
       should_unmount = true;
+    }
+    if (fstype_len == 7 && strncmp(line + fstype_s, "overlay", 7) == 0 && opt_len > 0) {
+      if (memmem(line + opt_s, opt_len, "/data/adb", 9) != NULL ||
+          memmem(line + opt_s, opt_len, "/adb/", 5) != NULL) {
+        should_unmount = true;
+      }
     }
 
     if (!should_unmount) continue;
@@ -118,10 +143,12 @@ static void unmount_root_mounts_in_current_ns(void) {
     free(targets[i - 1]);
   }
   free(targets);
+
+  return true;
 }
 
-static void clean_zygote_next_mount_ns(pid_t pid) {
-  if (access(CLEAN_ZYGOTE_NEXT_TOGGLE, F_OK) != 0) return;
+static bool clean_zygote_next_mount_ns(pid_t pid) {
+  if (access(CLEAN_ZYGOTE_NEXT_TOGGLE, F_OK) != 0) return false;
 
   char pid_str[16];
   snprintf(pid_str, sizeof(pid_str), "%d", pid);
@@ -129,14 +156,14 @@ static void clean_zygote_next_mount_ns(pid_t pid) {
   struct maps_info *map = parse_maps(pid_str);
   if (!map) {
     LOGW("zygote_next: failed to parse maps for %d", pid);
-    return;
+    return false;
   }
 
   uintptr_t gadget = find_syscall_gadget(pid, map);
   free_maps(map);
   if (!gadget) {
     LOGW("zygote_next: failed to find syscall gadget for %d", pid);
-    return;
+    return false;
   }
 
   /* INFO: At PTRACE_EVENT_EXEC the tracee is still inside execve() before
@@ -144,19 +171,19 @@ static void clean_zygote_next_mount_ns(pid_t pid) {
              remote_syscall() sees the injected syscall's entry/exit stops. */
   if (ptrace(PTRACE_SYSCALL, pid, 0, 0) == -1) {
     PLOGE("zygote_next: PTRACE_SYSCALL past execve for %d", pid);
-    return;
+    return false;
   }
 
   int st = 0;
   if (!wait_for_ptrace_syscall_stop(pid, &st)) {
     LOGW("zygote_next: failed to reach execve syscall-exit-stop for %d", pid);
-    return;
+    return false;
   }
 
   struct user_regs_struct regs = { 0 };
   if (!get_regs(pid, &regs)) {
     LOGW("zygote_next: failed to get regs for %d", pid);
-    return;
+    return false;
   }
 
   long args[1] = { CLONE_NEWNS };
@@ -164,11 +191,12 @@ static void clean_zygote_next_mount_ns(pid_t pid) {
 
   if (ret != 0) {
     LOGW("zygote_next: remote unshare(CLONE_NEWNS) failed for %d: %ld", pid, ret);
-    return;
+    return false;
   }
 
   pid_t helper = fork();
   if (helper == 0) {
+    int rc = 1;
     char ns_path[64];
     snprintf(ns_path, sizeof(ns_path), "/proc/%d/ns/mnt", pid);
     int ns_fd = open(ns_path, O_RDONLY);
@@ -179,24 +207,33 @@ static void clean_zygote_next_mount_ns(pid_t pid) {
                    system/apex subtrees private so late root bind mounts cannot
                    propagate into zygote_next. */
         if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) == 0) {
-          unmount_root_mounts_in_current_ns();
-
-          static const char *const priv_paths[] = {
-            "/apex", "/system", "/vendor", "/product", "/system_ext"
-          };
-          for (size_t i = 0; i < sizeof(priv_paths) / sizeof(priv_paths[0]); i++) {
-            mount(NULL, priv_paths[i], NULL, MS_REC | MS_PRIVATE, NULL);
+          if (unmount_root_mounts_in_current_ns()) {
+            static const char *const priv_paths[] = {
+              "/apex", "/system", "/vendor", "/product", "/system_ext",
+              "/odm", "/oem", "/system_dlkm", "/vendor_dlkm"
+            };
+            for (size_t i = 0; i < sizeof(priv_paths) / sizeof(priv_paths[0]); i++) {
+              mount(NULL, priv_paths[i], NULL, MS_REC | MS_PRIVATE, NULL);
+            }
+            rc = 0;
           }
         }
       }
       close(ns_fd);
     }
-    _exit(0);
+    _exit(rc);
   } else if (helper > 0) {
-    while (waitpid(helper, NULL, 0) == -1 && errno == EINTR) {}
-    LOGI("zygote_next: cleaned mount namespace for pid %d", pid);
+    int hstatus = 0;
+    while (waitpid(helper, &hstatus, 0) == -1 && errno == EINTR) {}
+    if (WIFEXITED(hstatus) && WEXITSTATUS(hstatus) == 0) {
+      LOGI("zygote_next: cleaned mount namespace for pid %d", pid);
+      return true;
+    }
+    LOGW("zygote_next: helper failed for pid %d (status=0x%x)", pid, hstatus);
+    return false;
   } else {
     LOGW("zygote_next: fork helper failed for %d: %s", pid, strerror(errno));
+    return false;
   }
 }
 
@@ -205,6 +242,9 @@ struct rezygiskd_status {
   bool zygote_injected;
   bool daemon_running;
   pid_t daemon_pid;
+  int daemon_restart_count;
+  pid_t zygote_pid;
+  int zygote_pidfd;
   char *daemon_info;
   char *daemon_error_info;
 };
@@ -214,6 +254,9 @@ struct rezygiskd_status status64 = {
   .zygote_injected = false,
   .daemon_running = false,
   .daemon_pid = -1,
+  .daemon_restart_count = 0,
+  .zygote_pid = -1,
+  .zygote_pidfd = -1,
   .daemon_info = NULL,
   .daemon_error_info = NULL
 };
@@ -222,6 +265,9 @@ struct rezygiskd_status status32 = {
   .zygote_injected = false,
   .daemon_running = false,
   .daemon_pid = -1,
+  .daemon_restart_count = 0,
+  .zygote_pid = -1,
+  .zygote_pidfd = -1,
   .daemon_info = NULL,
   .daemon_error_info = NULL
 };
@@ -261,9 +307,9 @@ void monitor_events_stop() {
 }
 
 void monitor_events_loop() {
-  struct epoll_event events[2];
+  struct epoll_event events[8];
   while (monitor_events_running) {
-    int nfds = epoll_wait(monitor_epoll_fd, events, 2, -1);
+    int nfds = epoll_wait(monitor_epoll_fd, events, 8, -1);
     if (nfds == -1 && errno != EINTR) {
       PLOGE("epoll_wait");
 
@@ -273,15 +319,17 @@ void monitor_events_loop() {
     }
 
     for (int i = 0; i < nfds; i++) {
-      if (events[i].events & (EPOLLERR | EPOLLHUP)) {
-        LOGE("Failed event on fd %d: %s", ((struct epoll_event *)&events[i])->data.fd, strerror(errno));
+      monitor_event_callback_t cb = (monitor_event_callback_t)events[i].data.ptr;
+      if ((events[i].events & (EPOLLERR | EPOLLHUP)) &&
+          cb != zygote64_exit_callback && cb != zygote32_exit_callback) {
+        LOGE("Failed event on epoll callback %p: events=0x%x", (void *)cb, events[i].events);
 
         monitor_events_running = false;
 
         break;
       }
 
-      ((monitor_event_callback_t)events[i].data.ptr)();
+      cb();
 
       if (!monitor_events_running) break;
     }
@@ -289,6 +337,131 @@ void monitor_events_loop() {
 
   if (monitor_epoll_fd >= 0) close(monitor_epoll_fd);
   monitor_epoll_fd = -1;
+}
+
+static void ensure_zygote_poll_timer(void) {
+  if (zygote_poll_timer_fd >= 0) return;
+
+  int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+  if (tfd == -1) {
+    PLOGE("timerfd_create for zygote poll fallback");
+    return;
+  }
+
+  struct itimerspec its = {
+    .it_interval = { .tv_sec = 1, .tv_nsec = 0 },
+    .it_value = { .tv_sec = 1, .tv_nsec = 0 }
+  };
+  if (timerfd_settime(tfd, 0, &its, NULL) == -1) {
+    PLOGE("timerfd_settime for zygote poll fallback");
+    close(tfd);
+    return;
+  }
+
+  if (!monitor_events_register_event(zygote_poll_timer_callback, tfd, EPOLLIN)) {
+    close(tfd);
+    return;
+  }
+
+  zygote_poll_timer_fd = tfd;
+  LOGI("Registered 1s timerfd fallback for Zygote exit monitoring");
+}
+
+static void unwatch_zygote_pid(struct rezygiskd_status *status) {
+  if (status->zygote_pidfd >= 0) {
+    if (monitor_epoll_fd >= 0) {
+      epoll_ctl(monitor_epoll_fd, EPOLL_CTL_DEL, status->zygote_pidfd, NULL);
+    }
+    close(status->zygote_pidfd);
+    status->zygote_pidfd = -1;
+  }
+}
+
+static void watch_zygote_pid(struct rezygiskd_status *status, pid_t pid, bool is_64bit) {
+  unwatch_zygote_pid(status);
+  status->zygote_pid = pid;
+  if (pid <= 0) return;
+
+  int pfd = (int)syscall(SYS_pidfd_open, pid, 0);
+  if (pfd >= 0) {
+    fcntl(pfd, F_SETFD, FD_CLOEXEC);
+    monitor_event_callback_t cb = is_64bit ? zygote64_exit_callback : zygote32_exit_callback;
+    if (monitor_events_register_event(cb, pfd, EPOLLIN)) {
+      status->zygote_pidfd = pfd;
+      LOGD("Watching Zygote%s pid %d via pidfd %d", is_64bit ? "64" : "32", pid, pfd);
+      return;
+    }
+    close(pfd);
+  } else {
+    LOGW("pidfd_open(%d) for Zygote%s failed (%s), falling back to timerfd", pid, is_64bit ? "64" : "32", strerror(errno));
+  }
+
+  ensure_zygote_poll_timer();
+}
+
+static void maybe_reset_zygote_next_state(void) {
+  if (zygote_next_pid <= 0 || (kill(zygote_next_pid, 0) == -1 && errno == ESRCH)) {
+    zygote_next_cleaned = false;
+    zygote_next_pid = -1;
+  }
+}
+
+static void handle_zygote_exit(struct rezygiskd_status *status, const char *abi_str) {
+  pid_t dead_pid = status->zygote_pid;
+  unwatch_zygote_pid(status);
+  status->zygote_pid = -1;
+
+  if (tracing_state == STOPPED && monitor_stop_reason && strcmp(monitor_stop_reason, "auto-detached") == 0) {
+    LOGI("Watched Zygote%s (pid %d) exited while auto-detached, re-seizing init for soft-reboot recovery", abi_str, dead_pid);
+
+    if (ptrace(PTRACE_SEIZE, 1, 0, PTRACE_O_TRACEFORK) == -1) {
+      PLOGE("failed to re-seize init after Zygote%s exit", abi_str);
+      return;
+    }
+
+    status->zygote_injected = false;
+    maybe_reset_zygote_next_state();
+    monitor_stop_reason = NULL;
+    tracing_state = TRACING;
+
+    update_status(NULL);
+  } else if (tracing_state == STOPPING && monitor_stop_reason && strcmp(monitor_stop_reason, "auto-detached") == 0) {
+    LOGI("Watched Zygote%s (pid %d) exited during auto-detach, resuming tracing", abi_str, dead_pid);
+
+    status->zygote_injected = false;
+    maybe_reset_zygote_next_state();
+    monitor_stop_reason = NULL;
+    tracing_state = TRACING;
+
+    update_status(NULL);
+  } else {
+    LOGD("Watched Zygote%s (pid %d) exited (tracing_state=%d)", abi_str, dead_pid, tracing_state);
+    status->zygote_injected = false;
+  }
+}
+
+static void zygote64_exit_callback(void) {
+  handle_zygote_exit(&status64, "64");
+}
+
+static void zygote32_exit_callback(void) {
+  handle_zygote_exit(&status32, "32");
+}
+
+static void zygote_poll_timer_callback(void) {
+  uint64_t expirations = 0;
+  while (read(zygote_poll_timer_fd, &expirations, sizeof(expirations)) == (ssize_t)sizeof(expirations)) {}
+
+  if (status64.zygote_pid > 0 && status64.zygote_pidfd < 0) {
+    if (kill(status64.zygote_pid, 0) == -1 && errno == ESRCH) {
+      handle_zygote_exit(&status64, "64");
+    }
+  }
+  if (status32.zygote_pid > 0 && status32.zygote_pidfd < 0) {
+    if (kill(status32.zygote_pid, 0) == -1 && errno == ESRCH) {
+      handle_zygote_exit(&status32, "32");
+    }
+  }
 }
 
 int monitor_sock_fd;
@@ -632,6 +805,8 @@ void rezygiskd_listener_stop() {
 CREATE_ZYGOTE_START_COUNTER(64)
 CREATE_ZYGOTE_START_COUNTER(32)
 
+#define MAX_DAEMON_RESTART_COUNT 5
+
 static bool ensure_daemon_created(bool is_64bit) {
   struct rezygiskd_status *status = is_64bit ? &status64 : &status32;
   if (status->daemon_pid != -1) {
@@ -661,28 +836,43 @@ static bool ensure_daemon_created(bool is_64bit) {
   status->supported = true;
   status->daemon_pid = pid;
   status->daemon_running = true;
+  if (status->daemon_error_info) {
+    free(status->daemon_error_info);
+    status->daemon_error_info = NULL;
+  }
 
   return true;
 }
 
-#define CHECK_DAEMON_EXIT(abi)                                    \
-  if (status##abi.supported && pid == status##abi.daemon_pid) {   \
-    char status_str[64];                                          \
-    parse_status(sigchld_status, status_str, sizeof(status_str)); \
-                                                                  \
-    LOGW("daemon" #abi " pid %d exited: %s", pid, status_str);    \
-    status##abi.daemon_running = false;                           \
-                                                                  \
-    if (!status##abi.daemon_error_info) {                         \
-      status##abi.daemon_error_info = strdup(status_str);         \
-      if (!status##abi.daemon_error_info) {                       \
-        LOGE("malloc daemon" #abi " error info failed");          \
-                                                                  \
-        return;                                                   \
-      }                                                           \
-    }                                                             \
-                                                                  \
-    continue;                                                     \
+#define CHECK_DAEMON_EXIT(abi)                                         \
+  if (status##abi.supported && pid == status##abi.daemon_pid) {        \
+    char status_str[64];                                               \
+    parse_status(sigchld_status, status_str, sizeof(status_str));      \
+                                                                       \
+    LOGW("daemon" #abi " pid %d exited: %s", pid, status_str);         \
+    status##abi.daemon_running = false;                                \
+                                                                       \
+    if (status##abi.daemon_restart_count < MAX_DAEMON_RESTART_COUNT) { \
+      status##abi.daemon_pid = -1;                                     \
+      status##abi.daemon_restart_count++;                              \
+      LOGI("daemon" #abi " eligible for respawn (%d/%d)",              \
+           status##abi.daemon_restart_count, MAX_DAEMON_RESTART_COUNT);\
+    } else {                                                           \
+      LOGE("daemon" #abi " exceeded max restart count (%d)",           \
+           MAX_DAEMON_RESTART_COUNT);                                  \
+    }                                                                  \
+                                                                       \
+    if (!status##abi.daemon_error_info) {                              \
+      status##abi.daemon_error_info = strdup(status_str);              \
+      if (!status##abi.daemon_error_info) {                            \
+        LOGE("malloc daemon" #abi " error info failed");               \
+                                                                       \
+        return;                                                        \
+      }                                                                \
+    }                                                                  \
+                                                                       \
+    update_status(NULL);                                               \
+    continue;                                                          \
   }
 
 #define APP_PROCESS "/system/bin/app_process"
@@ -925,8 +1115,12 @@ void sigchld_listener_callback() {
             PRE_INJECT_TANGO
 
             if (strcmp(program, ZYGOTE_NEXT_PATH) == 0) {
-              clean_zygote_next_mount_ns(pid);
-              zygote_next_cleaned = true;
+              zygote_next_pid = pid;
+              zygote_next_cleaned = false;
+              if (clean_zygote_next_mount_ns(pid)) {
+                zygote_next_cleaned = true;
+              }
+              update_status(NULL);
               maybe_auto_detach_init();
 
               break;
@@ -943,6 +1137,12 @@ void sigchld_listener_callback() {
                 LOGE("Failed to stop process %d", pid);
 
                 break;
+              }
+
+              if (strcmp(program, APP_PROCESS_64) == 0) {
+                watch_zygote_pid(&status64, pid, true);
+              } else {
+                watch_zygote_pid(&status32, pid, false);
               }
 
               LOGD("Detaching %d", pid);
@@ -1138,12 +1338,7 @@ static bool update_status(const char *message) {
     fprintf(json, "    \"state\": \"%d\"", tracing_state);
     if (monitor_stop_reason) fprintf(json, ",\n    \"reason\": \"%s\"\n", monitor_stop_reason);
     else fprintf(json, "\n");
-
-    if (status64.supported || status32.supported)
-      fprintf(json, "  },\n");
-    else
-      fprintf(json, "  }\n");
-
+    fprintf(json, "  },\n");
 
     if (status64.supported || status32.supported) {
       fprintf(json, "  \"rezygiskd\": {\n");
@@ -1190,8 +1385,13 @@ static bool update_status(const char *message) {
       if (status32.supported && status32.zygote_injected) {
         fprintf(json, "    \"32\": %d\n", status32.zygote_injected);
       }
-      fprintf(json, "  }\n");
+      fprintf(json, "  },\n");
     }
+
+    fprintf(json, "  \"zygote_next\": {\n");
+    fprintf(json, "    \"pid\": %d,\n", (int)zygote_next_pid);
+    fprintf(json, "    \"cleaned\": %d\n", zygote_next_cleaned ? 1 : 0);
+    fprintf(json, "  }\n");
 
     fprintf(json, "}\n");
 
@@ -1272,6 +1472,12 @@ void init_monitor() {
              either manually call the stops or save to a structure. */
   rezygiskd_listener_stop();
   sigchld_listener_stop();
+  unwatch_zygote_pid(&status64);
+  unwatch_zygote_pid(&status32);
+  if (zygote_poll_timer_fd >= 0) {
+    close(zygote_poll_timer_fd);
+    zygote_poll_timer_fd = -1;
+  }
 
   if (status64.daemon_info) free(status64.daemon_info);
   if (status64.daemon_error_info) free(status64.daemon_error_info);

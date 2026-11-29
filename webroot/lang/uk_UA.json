@@ -19,6 +19,24 @@
           "notInjected": "Не ін'єктовано",
           "unknown": "Невідомо"
         }
+      },
+      "stealth": {
+        "title": "Прихованість і діагностика",
+        "initTracerPid": "init TracerPid",
+        "anonymousMemory": "Анонімна пам'ять",
+        "cleanAppMounts": "Чисті монтування додатків",
+        "zygoteNext": "zygote_next",
+        "randomizedSockets": "Випадкові сокети",
+        "status": {
+          "detached": "Відключено",
+          "tracing": "Відстеження",
+          "active": "Активно",
+          "off": "Вимк",
+          "rebootRequired": "Потрібне перезавантаження",
+          "cleaned": "Очищено",
+          "exposed": "Виявлено",
+          "notPresent": "Відсутній"
+        }
       }
     },
     "actions": {
@@ -30,7 +48,8 @@
           "stopping": "Зупиняється",
           "stopped": "Зупинено",
           "exiting": "Виходить",
-          "unknown": "Невідомий"
+          "unknown": "Невідомий",
+          "autoDetached": "Автовідключено"
         },
         "button": {
           "start": "Почати",

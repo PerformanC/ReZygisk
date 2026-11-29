@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <inttypes.h>
 #include <string.h>
 
@@ -85,8 +86,9 @@ bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, u
   void *libc_return_addr = find_module_return_addr(map, "libc.so");
   uintptr_t remote_base = 0, injector_entry = 0;
   size_t remote_size = 0;
+  bool use_anon_mem = false;
 
-  if (!remote_csoloader_load_and_resolve_entry(pid, &regs, map, local_map, lib_path, &remote_base, &remote_size, &injector_entry)) {
+  if (!remote_csoloader_load_and_resolve_entry(pid, &regs, map, local_map, lib_path, &remote_base, &remote_size, &injector_entry, &use_anon_mem)) {
     LOGE("Remote CSOLoader mapping failed");
 
     free_maps(local_map);
@@ -98,12 +100,39 @@ bool inject_on_main(int pid, const char *lib_path, uintptr_t libc_init_target, u
   free_maps(local_map);
   free_maps(map);
 
-  long args[3] = {
+  uintptr_t remote_self_path = 0;
+  size_t path_aligned = 0;
+  if (!use_anon_mem && lib_path) {
+    size_t path_len = strlen(lib_path) + 1;
+    path_aligned = (path_len + 15) & ~(size_t)15;
+    remote_self_path = (uintptr_t)regs.REG_SP - path_aligned;
+    if (write_proc(pid, remote_self_path, lib_path, path_len) != (ssize_t)path_len) {
+      LOGE("Failed to write self path string to remote stack");
+
+      backup.REG_IP = (long)libc_init_target;
+      set_regs(pid, &backup);
+
+      return false;
+    }
+    regs.REG_SP = (long)remote_self_path;
+  }
+
+  long entry_flags = (is_tango ? 1L : 0L) | (use_anon_mem ? 2L : 0L);
+  long args[4] = {
     (long)remote_base,
     (long)remote_size,
-    is_tango ? 1 : 0
+    entry_flags,
+    (long)remote_self_path
   };
-  remote_call(pid, &regs, injector_entry, (uintptr_t)libc_return_addr, args, 3);
+  remote_call(pid, &regs, injector_entry, (uintptr_t)libc_return_addr, args, 4);
+
+  if (remote_self_path && path_aligned > 0) {
+    void *zeros = calloc(1, path_aligned);
+    if (zeros) {
+      write_proc(pid, remote_self_path, zeros, path_aligned);
+      free(zeros);
+    }
+  }
 
   bool injector_ok = false;
   #if defined(__arm__)

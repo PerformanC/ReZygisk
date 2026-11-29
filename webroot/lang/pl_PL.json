@@ -19,6 +19,24 @@
           "notInjected": "Nie wstrzyknięta",
           "unknown": "Nieznany"
         }
+      },
+      "stealth": {
+        "title": "Ukrywanie i diagnostyka",
+        "initTracerPid": "init TracerPid",
+        "anonymousMemory": "Pamięć anonimowa",
+        "cleanAppMounts": "Czyste montowania aplikacji",
+        "zygoteNext": "zygote_next",
+        "randomizedSockets": "Losowe gniazda",
+        "status": {
+          "detached": "Odłączono",
+          "tracing": "Śledzenie",
+          "active": "Aktywne",
+          "off": "Wyłączone",
+          "rebootRequired": "Wymagany restart",
+          "cleaned": "Wyczyszczono",
+          "exposed": "Widoczne",
+          "notPresent": "Brak"
+        }
       }
     },
     "actions": {
@@ -30,7 +48,8 @@
           "stopping": "Zatrzymywanie",
           "stopped": "Zatrzymano",
           "exiting": "Kończenie",
-          "unknown": "Nieznany"
+          "unknown": "Nieznany",
+          "autoDetached": "Automatycznie odłączono"
         },
         "button": {
           "start": "Start",

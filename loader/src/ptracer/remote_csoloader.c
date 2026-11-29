@@ -727,10 +727,43 @@ static bool write_proc_all(int pid, uintptr_t remote_addr, const void *buf, size
   return true;
 }
 
+#ifdef __LP64__
+static uintptr_t random_lp64_mmap_hint(size_t page_size) {
+  uint64_t rnd = 0;
+  bool have_rnd = false;
+
+  #ifdef SYS_getrandom
+    ssize_t n = syscall(SYS_getrandom, &rnd, sizeof(rnd), 0);
+    if (n == (ssize_t)sizeof(rnd)) have_rnd = true;
+  #endif
+
+  if (!have_rnd) {
+    int ufd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (ufd >= 0) {
+      ssize_t n = read(ufd, &rnd, sizeof(rnd));
+      if (n == (ssize_t)sizeof(rnd)) have_rnd = true;
+      close(ufd);
+    }
+  }
+
+  if (!have_rnd) {
+    rnd = ((uint64_t)getpid() << 24) ^ (uint64_t)(uintptr_t)&rnd;
+  }
+
+  /* INFO: Pick a randomized page-aligned hint strictly above 4GiB
+             (within [4GiB + page_size, 132GiB]) so it fits safely inside
+             39-bit ARM64 VA spaces while avoiding a fixed 0x100000000 base. */
+  uintptr_t offset = (uintptr_t)ALIGN_DOWN(rnd & 0x1fffffffffULL, (uint64_t)page_size);
+  if (offset == 0) offset = page_size;
+  return (uintptr_t)0x100000000ULL + offset;
+}
+#endif
+
 bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *regs,
                                              struct maps_info *remote_map, struct maps_info *local_map,
                                              const char *lib_path, uintptr_t *out_base,
-                                             size_t *out_total_size, uintptr_t *out_entry) {
+                                             size_t *out_total_size, uintptr_t *out_entry,
+                                             bool *out_anon_mem) {
   struct user_regs_struct regs_saved = *regs;
 
   long page_size_long = sysconf(_SC_PAGESIZE);
@@ -841,11 +874,16 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     free(remote_path_zerod);
   }
 
-  /* INFO: Request an LP64 base 4GiB+ so the mapping starts high and stays
-             farther from the areas where the target process is more likely to
-             create VMAs later. */
-  uintptr_t min_addr = sizeof(void *) == 8 ? 0x100000000ULL : (uintptr_t)0;
-  args[0] = (long)min_addr;
+  /* INFO: Request a randomized LP64 base hint above 4GiB so the mapping starts
+             high, avoids a fixed 0x100000000 fingerprint, and stays farther from
+             areas where the target process is more likely to create VMAs later. */
+#ifdef __LP64__
+  uintptr_t min_addr = 0x100000000ULL;
+  uintptr_t mmap_hint = random_lp64_mmap_hint(page_size);
+#else
+  uintptr_t mmap_hint = (uintptr_t)0;
+#endif
+  args[0] = (long)mmap_hint;
   args[1] = (long)map_size;
   args[2] = PROT_NONE;
   args[3] = MAP_PRIVATE | MAP_ANONYMOUS;
@@ -1219,6 +1257,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
   *out_base = remote_base;
   *out_total_size = map_size;
   *out_entry = remote_entry;
+  if (out_anon_mem) *out_anon_mem = use_anon_mem;
 
   LOGI("remote mapped %s at %p (size %zu), entry %p", lib_path, (void *)remote_base, map_size, (void *)remote_entry);
 

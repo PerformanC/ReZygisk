@@ -19,6 +19,24 @@
           "notInjected": "No inyectado",
           "unknown": "Desconocido"
         }
+      },
+      "stealth": {
+        "title": "Sigilo y Diagnóstico",
+        "initTracerPid": "init TracerPid",
+        "anonymousMemory": "Memoria anónima",
+        "cleanAppMounts": "Montajes limpios de apps",
+        "zygoteNext": "zygote_next",
+        "randomizedSockets": "Sockets aleatorios",
+        "status": {
+          "detached": "Desacoplado",
+          "tracing": "Rastreando",
+          "active": "Activo",
+          "off": "Desactivado",
+          "rebootRequired": "Reinicio requerido",
+          "cleaned": "Limpio",
+          "exposed": "Expuesto",
+          "notPresent": "No presente"
+        }
       }
     },
     "actions": {
@@ -30,7 +48,8 @@
           "stopping": "Deteniendo",
           "stopped": "Detenido",
           "exiting": "Saliendo",
-          "unknown": "Desconocido"
+          "unknown": "Desconocido",
+          "autoDetached": "Desacoplado automáticamente"
         },
         "button": {
           "pause": "Pausar",

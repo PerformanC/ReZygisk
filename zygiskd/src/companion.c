@@ -5,6 +5,7 @@
 
 #include <dlfcn.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -82,6 +83,8 @@ void *entry_thread(void *arg) {
 
 /* WARNING: Dynamic memory based */
 void companion_entry(int fd) {
+  prctl(PR_SET_NAME, "binder:0_1", 0, 0, 0);
+
   LOGI("New companion entry.\n - Client fd: %d\n", fd);
 
   char name[256 + 1];

@@ -19,6 +19,24 @@
           "notInjected": "Not Injected",
           "unknown": "Unknown"
         }
+      },
+      "stealth": {
+        "title": "Stealth & Diagnostics",
+        "initTracerPid": "init TracerPid",
+        "anonymousMemory": "Anonymous Memory",
+        "cleanAppMounts": "Clean App Mounts",
+        "zygoteNext": "zygote_next",
+        "randomizedSockets": "Randomized Sockets",
+        "status": {
+          "detached": "Detached",
+          "tracing": "Tracing",
+          "active": "Active",
+          "off": "Off",
+          "rebootRequired": "Reboot required",
+          "cleaned": "Cleaned",
+          "exposed": "Exposed",
+          "notPresent": "Not present"
+        }
       }
     },
     "actions": {
@@ -30,7 +48,8 @@
           "stopping": "Stopping",
           "stopped": "Stopped",
           "exiting": "Exiting",
-          "unknown": "Unknown"
+          "unknown": "Unknown",
+          "autoDetached": "Auto-detached"
         },
         "button": {
           "start": "Start",

@@ -19,6 +19,24 @@
           "notInjected": "Tidak Terinjeksi",
           "unknown": "Tidak diketahui"
         }
+      },
+      "stealth": {
+        "title": "Stealth & Diagnostik",
+        "initTracerPid": "init TracerPid",
+        "anonymousMemory": "Memori Anonim",
+        "cleanAppMounts": "Bersihkan Mount Aplikasi",
+        "zygoteNext": "zygote_next",
+        "randomizedSockets": "Soket Acak",
+        "status": {
+          "detached": "Terlepas",
+          "tracing": "Melacak",
+          "active": "Aktif",
+          "off": "Mati",
+          "rebootRequired": "Perlu mulai ulang",
+          "cleaned": "Dibersihkan",
+          "exposed": "Terbuka",
+          "notPresent": "Tidak ada"
+        }
       }
     },
     "actions": {
@@ -30,7 +48,8 @@
           "stopping": "Menghentikan",
           "stopped": "Terhenti",
           "exiting": "Sedang Keluar",
-          "unknown": "Tidak diketahui"
+          "unknown": "Tidak diketahui",
+          "autoDetached": "Terlepas otomatis"
         },
         "button": {
           "pause": "Jeda",

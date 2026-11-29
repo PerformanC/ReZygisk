@@ -55,4 +55,32 @@
       <div class="dimc desc" id="zygote64_status" style="font-size: 13px; margin-top: 1px;">{{unknown}}</div>
     </div>
   </div>
+
+  <!-- INFO: Stealth & Diagnostics card -->
+  <div class="dim card">
+    <div class="dimc" style="margin-bottom: 14px;">
+      <div class="dimc" style="font-size: 0.8em">{{stealth.title}}</div>
+    </div>
+
+    <div class="dimc content">
+      <div class="dimc" style="font-size: 17px">{{stealth.initTracerPid}}</div>
+      <div class="dimc desc" id="stealth_tracer_pid" style="font-size: 13px; margin-top: 1px;">{{unknown}}</div>
+    </div>
+    <div class="dimc content">
+      <div class="dimc" style="font-size: 17px">{{stealth.anonymousMemory}}</div>
+      <div class="dimc desc" id="stealth_anon_mem" style="font-size: 13px; margin-top: 1px;">{{unknown}}</div>
+    </div>
+    <div class="dimc content">
+      <div class="dimc" style="font-size: 17px">{{stealth.cleanAppMounts}}</div>
+      <div class="dimc desc" id="stealth_clean_app_mns" style="font-size: 13px; margin-top: 1px;">{{unknown}}</div>
+    </div>
+    <div class="dimc content">
+      <div class="dimc" style="font-size: 17px">{{stealth.zygoteNext}}</div>
+      <div class="dimc desc" id="stealth_zygote_next" style="font-size: 13px; margin-top: 1px;">{{unknown}}</div>
+    </div>
+    <div class="dimc">
+      <div class="dimc" style="font-size: 17px">{{stealth.randomizedSockets}}</div>
+      <div class="dimc desc" id="stealth_random_sockets" style="font-size: 13px; margin-top: 1px;">{{unknown}}</div>
+    </div>
+  </div>
 </div>
