@@ -734,13 +734,6 @@ bool umount_root(struct root_impl impl) {
 }
 
 static void lock_clean_mns_propagation(void) {
-  /* Non-recursive MS_PRIVATE on "/" blocks late bind mounts on
-     system-as-root paths (e.g. /system/etc/security/cacerts) while
-     keeping /storage, /mnt, and /data as MS_SLAVE. */
-  if (mount(NULL, "/", NULL, MS_PRIVATE, NULL) == -1 && errno != EINVAL) {
-    LOGW("Failed to set MS_PRIVATE on /: %s", strerror(errno));
-  }
-
   static const char *const paths[] = {
     "/apex", "/system", "/vendor", "/product", "/system_ext"
   };
@@ -753,11 +746,37 @@ static void lock_clean_mns_propagation(void) {
   }
 }
 
+static size_t count_root_adb_mounts(void) {
+  FILE *fp = fopen("/proc/self/mountinfo", "r");
+  if (!fp) return 0;
+
+  size_t count = 0;
+  char line[PATH_MAX];
+  while (fgets(line, sizeof(line), fp) != NULL) {
+    if (strstr(line, " /adb/") != NULL) count++;
+  }
+
+  fclose(fp);
+  return count;
+}
+
 int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl impl) {
   static int clean_namespace_fd = -1;
   static int mounted_namespace_fd = -1;
+  static size_t clean_mns_adb_count = 0;
 
-  if (mns_state == Clean && clean_namespace_fd != -1) return clean_namespace_fd;
+  size_t cur_adb = 0;
+  if (mns_state == Clean) {
+    cur_adb = count_root_adb_mounts();
+    if (clean_namespace_fd != -1) {
+      if (cur_adb <= clean_mns_adb_count) return clean_namespace_fd;
+
+      LOGI("Refreshing clean mount namespace after late /adb/ mount (%zu -> %zu)",
+           clean_mns_adb_count, cur_adb);
+      close(clean_namespace_fd);
+      clean_namespace_fd = -1;
+    }
+  }
   if (mns_state == Mounted && mounted_namespace_fd != -1) return mounted_namespace_fd;
 
   int sockets[2];
@@ -898,8 +917,12 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     return -1;
   }
 
-  if (mns_state == Clean) clean_namespace_fd = ns_fd;
-  else if (mns_state == Mounted) mounted_namespace_fd = ns_fd;
+  if (mns_state == Clean) {
+    clean_namespace_fd = ns_fd;
+    clean_mns_adb_count = cur_adb;
+  } else if (mns_state == Mounted) {
+    mounted_namespace_fd = ns_fd;
+  }
 
   return ns_fd;
 }
