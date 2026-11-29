@@ -1096,8 +1096,13 @@ static bool load_modules_only(void) {
 
   for (size_t i = 0; i < ms.modules_count; i++) {
     const char *lib_path = ms.modules[i];
+    int mod_fd = ms.fds ? ms.fds[i] : -1;
 
-    if (!csoloader_load(&zygisk_modules[zygisk_module_length].lib, lib_path)) {
+    bool loaded = mod_fd >= 0
+      ? csoloader_load_fd(&zygisk_modules[zygisk_module_length].lib, mod_fd, lib_path)
+      : csoloader_load(&zygisk_modules[zygisk_module_length].lib, lib_path);
+
+    if (!loaded) {
       LOGE("Failed to load module [%s]", lib_path);
 
       /* INFO: In case a module failed to load, update the list of available modules
@@ -1105,18 +1110,18 @@ static bool load_modules_only(void) {
            Zygote library and the available modules in ReZygiskd. */
       /* TODO: Update the list of modules for ReZygisk monitor, so that it can update
                  for WebUI. That is simply cosmetic, though. */
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(zygisk_module_length);
 
       continue;
     }
 
     struct stat st;
-    if (stat(lib_path, &st) != 0) {
+    if ((mod_fd >= 0 ? fstat(mod_fd, &st) : stat(lib_path, &st)) != 0) {
       PLOGE("Failed to stat module [%s]", lib_path);
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(zygisk_module_length);
 
       continue;
     }
@@ -1130,7 +1135,7 @@ static bool load_modules_only(void) {
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(zygisk_module_length);
 
       continue;
     }
@@ -1206,34 +1211,45 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
              any area.
   */
   uid_t uid = *ctx->args.app->uid;
-  if (IS_ISOLATED_SERVICE(uid) && ctx->args.app->app_data_dir) {
-    /* INFO: If the app is an isolated service, we use the UID of the
-               app's process data directory, which is the UID of the
-               app itself, which root implementations actually use.
-    */
-    const char *data_dir = (*ctx->env)->GetStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, NULL);
-    if (!data_dir) {
-      LOGE("Failed to get app data directory");
+  bool isolated_unresolved = false;
+  if (IS_ISOLATED_SERVICE(uid)) {
+    if (!ctx->args.app->app_data_dir || !*ctx->args.app->app_data_dir) {
+      LOGW("Isolated service has null app data directory");
 
-      return;
+      isolated_unresolved = true;
+    } else {
+      /* INFO: If the app is an isolated service, we use the UID of the
+                 app's process data directory, which is the UID of the
+                 app itself, which root implementations actually use.
+      */
+      const char *data_dir = (*ctx->env)->GetStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, NULL);
+      if (!data_dir) {
+        LOGE("Failed to get app data directory");
+
+        isolated_unresolved = true;
+      } else {
+        struct stat st;
+        if (stat(data_dir, &st) == -1) {
+          PLOGE("Failed to stat app data directory [%s]", data_dir);
+
+          isolated_unresolved = true;
+        } else {
+          uid = st.st_uid;
+          LOGD("Isolated service being related to UID %d, app data dir: %s", uid, data_dir);
+        }
+
+        (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, data_dir);
+      }
     }
-
-    struct stat st;
-    if (stat(data_dir, &st) == -1) {
-      PLOGE("Failed to stat app data directory [%s]", data_dir);
-
-      (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, data_dir);
-
-      return;
-    }
-
-    uid = st.st_uid;
-    LOGD("Isolated service being related to UID %d, app data dir: %s", uid, data_dir);
-
-    (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->app_data_dir, data_dir);
   }
 
   ctx->info_flags = rezygiskd_get_process_flags(uid, ctx->process);
+
+  /* INFO: If the owner of an isolated service could not be resolved, we can't tell if it
+             belongs to a DenyListed app. Failing open would leave root mounts visible, so
+             fail closed and treat it as DenyListed. */
+  if (isolated_unresolved && (ctx->info_flags & PROCESS_IS_MANAGER) == 0)
+    ctx->info_flags |= PROCESS_ON_DENYLIST;
   /* INFO: To ensure we are really using a clean mount namespace, we use
               the first process it as reference for clean mount namespace,
               before it even does something, so that it will be clean yet

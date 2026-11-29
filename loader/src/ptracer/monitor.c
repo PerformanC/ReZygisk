@@ -1,14 +1,22 @@
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #include <errno.h>
 
+#include <fcntl.h>
+#include <sched.h>
 #include <unistd.h>
 #include <sys/epoll.h>
+#include <sys/mount.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+
+#define ZYGOTE_NEXT_PATH "/system/bin/zygote_next"
+#define CLEAN_ZYGOTE_NEXT_TOGGLE "/data/adb/rezygisk_clean_zygote_next"
 
 #include "daemon.h"
 #include "socket_utils.h"
@@ -41,6 +49,143 @@ enum ptracer_tracing_state {
 };
 
 enum ptracer_tracing_state tracing_state = TRACING;
+
+static void unmount_root_mounts_in_current_ns(void) {
+  FILE *fp = fopen("/proc/self/mountinfo", "r");
+  if (!fp) return;
+
+  char **targets = NULL;
+  size_t count = 0;
+  char line[PATH_MAX];
+
+  while (fgets(line, sizeof(line), fp) != NULL) {
+    int root_s = 0, root_e = 0;
+    int tgt_s = 0, tgt_e = 0;
+    int src_s = 0, src_e = 0;
+    unsigned int id, parent, maj, min;
+
+    sscanf(line,
+      "%u %u %u:%u "
+      "%n%*s%n "
+      "%n%*s%n "
+      "%*s"
+      "%*[^-] - "
+      "%*s "
+      "%n%*s%n",
+      &id, &parent, &maj, &min,
+      &root_s, &root_e, &tgt_s, &tgt_e, &src_s, &src_e);
+
+    if (tgt_e <= tgt_s) continue;
+
+    size_t root_len = (root_e > root_s) ? (size_t)(root_e - root_s) : 0;
+    size_t tgt_len = (size_t)(tgt_e - tgt_s);
+    size_t src_len = (src_e > src_s) ? (size_t)(src_e - src_s) : 0;
+
+    bool should_unmount = false;
+    if (root_len >= 5 && strncmp(line + root_s, "/adb/", 5) == 0) should_unmount = true;
+    if (tgt_len >= 17 && strncmp(line + tgt_s, "/data/adb/modules", 17) == 0) should_unmount = true;
+    if ((src_len == 3 && strncmp(line + src_s, "KSU", 3) == 0) ||
+        (src_len == 6 && strncmp(line + src_s, "magisk", 6) == 0) ||
+        (src_len == 6 && strncmp(line + src_s, "APatch", 6) == 0) ||
+        (src_len == 6 && strncmp(line + src_s, "worker", 6) == 0)) {
+      should_unmount = true;
+    }
+
+    if (!should_unmount) continue;
+
+    char *tgt = strndup(line + tgt_s, tgt_len);
+    if (!tgt) continue;
+
+    char **tmp = realloc(targets, (count + 1) * sizeof(char *));
+    if (!tmp) {
+      free(tgt);
+      continue;
+    }
+    targets = tmp;
+    targets[count++] = tgt;
+  }
+
+  fclose(fp);
+
+  for (size_t i = count; i > 0; i--) {
+    if (umount2(targets[i - 1], MNT_DETACH) == 0) {
+      LOGI("zygote_next: unmounted %s", targets[i - 1]);
+    }
+    free(targets[i - 1]);
+  }
+  free(targets);
+}
+
+static void clean_zygote_next_mount_ns(pid_t pid) {
+  if (access(CLEAN_ZYGOTE_NEXT_TOGGLE, F_OK) != 0) return;
+
+  char pid_str[16];
+  snprintf(pid_str, sizeof(pid_str), "%d", pid);
+
+  struct maps_info *map = parse_maps(pid_str);
+  if (!map) {
+    LOGW("zygote_next: failed to parse maps for %d", pid);
+    return;
+  }
+
+  uintptr_t gadget = find_syscall_gadget(pid, map);
+  free_maps(map);
+  if (!gadget) {
+    LOGW("zygote_next: failed to find syscall gadget for %d", pid);
+    return;
+  }
+
+  /* INFO: At PTRACE_EVENT_EXEC the tracee is still inside execve() before
+             syscall-exit-stop. Advance past execve's exit-stop so
+             remote_syscall() sees the injected syscall's entry/exit stops. */
+  if (ptrace(PTRACE_SYSCALL, pid, 0, 0) == -1) {
+    PLOGE("zygote_next: PTRACE_SYSCALL past execve for %d", pid);
+    return;
+  }
+
+  int st = 0;
+  if (!wait_for_ptrace_syscall_stop(pid, &st)) {
+    LOGW("zygote_next: failed to reach execve syscall-exit-stop for %d", pid);
+    return;
+  }
+
+  struct user_regs_struct regs = { 0 };
+  if (!get_regs(pid, &regs)) {
+    LOGW("zygote_next: failed to get regs for %d", pid);
+    return;
+  }
+
+  long args[1] = { CLONE_NEWNS };
+  long ret = remote_syscall(pid, &regs, gadget, SYS_unshare, args, 1);
+
+  if (ret != 0) {
+    LOGW("zygote_next: remote unshare(CLONE_NEWNS) failed for %d: %ld", pid, ret);
+    return;
+  }
+
+  pid_t helper = fork();
+  if (helper == 0) {
+    char ns_path[64];
+    snprintf(ns_path, sizeof(ns_path), "/proc/%d/ns/mnt", pid);
+    int ns_fd = open(ns_path, O_RDONLY);
+    if (ns_fd >= 0) {
+      if (setns(ns_fd, CLONE_NEWNS) == 0) {
+        /* INFO: Make root slave so unmounts never propagate back to init,
+                   while still receiving future vold/system mounts. */
+        if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) == 0) {
+          unmount_root_mounts_in_current_ns();
+        }
+      }
+      close(ns_fd);
+    }
+    _exit(0);
+  } else if (helper > 0) {
+    while (waitpid(helper, NULL, 0) == -1 && errno == EINTR) {}
+    LOGI("zygote_next: cleaned mount namespace for pid %d", pid);
+  } else {
+    LOGW("zygote_next: fork helper failed for %d: %s", pid, strerror(errno));
+  }
+}
 
 struct rezygiskd_status {
   bool supported;
@@ -732,6 +877,12 @@ void sigchld_listener_callback() {
             PRE_INJECT(64, true)
             PRE_INJECT(32, false)
             PRE_INJECT_TANGO
+
+            if (strcmp(program, ZYGOTE_NEXT_PATH) == 0) {
+              clean_zygote_next_mount_ns(pid);
+
+              break;
+            }
 
             if (tracer != NULL) {
               LOGD("Stopping %d (program: %s, tracer: %s, tango: %s)", pid, program, tracer, is_tango ? "yes" : "no");

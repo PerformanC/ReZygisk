@@ -66,7 +66,15 @@
       "WebUIDevelopers": "Autorzy WebUI",
       "orginalDevelopers": "Oryginalni autorzy modułu",
       "moduleLicense": "Licencja modułu",
-      "WebUILicense": "Licencja WebUI"
+      "WebUILicense": "Licencja WebUI",
+      "anonymousMemory": {
+        "title": "Anonymous memory",
+        "description": "Load ReZygisk and modules into anonymous memory to hide file paths in maps. Reboot to apply."
+      },
+      "cleanZygoteNext": {
+        "title": "Clean zygote_next mounts (Android 17+)",
+        "description": "Isolate /system/bin/zygote_next mount namespace and detach /adb mounts. Reboot to apply."
+      }
     },
     "mini_settings_language": {
       "title": "Zmień język"

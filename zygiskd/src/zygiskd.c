@@ -530,6 +530,12 @@ void zygiskd_start(char *restrict argv[]) {
 
             break;
           }
+
+          if (write_fd(client_fd, context.modules[i].lib_fd) == -1) {
+            LOGE("Failed writing module library fd.");
+
+            break;
+          }
         }
 
         break;

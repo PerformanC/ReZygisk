@@ -65,7 +65,15 @@
       "moduleDevelopers": "模块开发者",
       "WebUIDevelopers": "WebUI 开发者",
       "orginalDevelopers": "原始模块开发者",
-      "moduleLicense": "模块许可证"
+      "moduleLicense": "模块许可证",
+      "anonymousMemory": {
+        "title": "Anonymous memory",
+        "description": "Load ReZygisk and modules into anonymous memory to hide file paths in maps. Reboot to apply."
+      },
+      "cleanZygoteNext": {
+        "title": "Clean zygote_next mounts (Android 17+)",
+        "description": "Isolate /system/bin/zygote_next mount namespace and detach /adb mounts. Reboot to apply."
+      }
     },
     "mini_settings_language": {
       "title": "语言"

@@ -103,6 +103,10 @@ uint32_t rezygiskd_get_process_flags(uid_t uid, const char *const process) {
 }
 
 void rezygiskd_get_info(struct rezygisk_info *info) {
+  info->modules.modules = NULL;
+  info->modules.fds = NULL;
+  info->modules.modules_count = 0;
+
   int fd = rezygiskd_connect(1);
   if (fd == -1) {
     info->running = false;
@@ -220,10 +224,15 @@ void free_rezygisk_info(struct rezygisk_info *info) {
 
   free(info->modules.modules);
   info->modules.modules = NULL;
+  info->modules.fds = NULL;
   info->modules.modules_count = 0;
 }
 
 bool rezygiskd_read_modules(struct zygisk_modules *modules) {
+  modules->modules = NULL;
+  modules->fds = NULL;
+  modules->modules_count = 0;
+
   int fd = rezygiskd_connect(1);
   if (fd == -1) return false;
 
@@ -232,7 +241,13 @@ bool rezygiskd_read_modules(struct zygisk_modules *modules) {
   size_t len = 0;
   safe_read(read_size_t(fd, &len), "modules count", return false);
 
-  modules->modules = malloc(len * sizeof(char *));
+  if (len == 0) {
+    close(fd);
+
+    return true;
+  }
+
+  modules->modules = calloc(len, sizeof(char *));
   if (!modules->modules) {
     PLOGE("allocating modules name memory");
 
@@ -240,6 +255,19 @@ bool rezygiskd_read_modules(struct zygisk_modules *modules) {
 
     return false;
   }
+
+  modules->fds = malloc(len * sizeof(int));
+  if (!modules->fds) {
+    PLOGE("allocating modules fd memory");
+
+    free(modules->modules);
+    modules->modules = NULL;
+    close(fd);
+
+    return false;
+  }
+  for (size_t i = 0; i < len; i++) modules->fds[i] = -1;
+
   modules->modules_count = len;
 
   for (size_t i = 0; i < len; i++) {
@@ -255,7 +283,21 @@ bool rezygiskd_read_modules(struct zygisk_modules *modules) {
       return false;
     }
 
+    int mod_fd = read_fd(fd);
+    if (mod_fd == -1) {
+      PLOGE("reading module lib_fd");
+
+      free(lib_path);
+      modules->modules_count = i;
+      free_modules(modules);
+
+      close(fd);
+
+      return false;
+    }
+
     modules->modules[i] = lib_path;
+    modules->fds[i] = mod_fd;
   }
 
   close(fd);
@@ -265,11 +307,14 @@ bool rezygiskd_read_modules(struct zygisk_modules *modules) {
 
 void free_modules(struct zygisk_modules *modules) {
   for (size_t i = 0; i < modules->modules_count; i++) {
-    free(modules->modules[i]);
+    if (modules->modules) free(modules->modules[i]);
+    if (modules->fds && modules->fds[i] >= 0) close(modules->fds[i]);
   }
 
   free(modules->modules);
+  free(modules->fds);
   modules->modules = NULL;
+  modules->fds = NULL;
   modules->modules_count = 0;
 }
 

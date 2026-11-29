@@ -1,6 +1,6 @@
 import { loadPage } from '../pageLoader.js'
 import utils from '../utils.js'
-import { fullScreen } from '../../kernelsu.js'
+import { exec, fullScreen, toast } from '../../kernelsu.js'
 
 function _writeState(ConfigState) {
   return localStorage.setItem('/ReZygisk/webui_config', JSON.stringify(ConfigState))
@@ -76,4 +76,123 @@ export async function load() {
 
     _writeState(ConfigState)
   })
+
+  const rz_anon_mem_switch = document.getElementById('rz_anon_mem_switch')
+  const rz_anon_mem_status = document.getElementById('rz_anon_mem_status')
+  const rz_zygote_next_switch = document.getElementById('rz_zygote_next_switch')
+  const rz_zygote_next_status = document.getElementById('rz_zygote_next_status')
+
+  let anonTouched = false
+  let zygoteNextTouched = false
+
+  if (rz_anon_mem_switch) {
+    utils.addListener(rz_anon_mem_switch, 'change', async () => {
+      anonTouched = true
+      const wantEnabled = rz_anon_mem_switch.checked
+      try {
+        const cmd = wantEnabled
+          ? 'touch /data/adb/rezygisk_anon_mem && chmod 644 /data/adb/rezygisk_anon_mem'
+          : 'rm -f /data/adb/rezygisk_anon_mem'
+        const res = await exec(cmd)
+        if (!res || res.errno !== 0) {
+          if (!rz_anon_mem_switch.id.startsWith('page_')) {
+            rz_anon_mem_switch.checked = !wantEnabled
+          }
+          toast('Failed to update Anonymous Memory setting')
+          return
+        }
+
+        if (rz_anon_mem_status && !rz_anon_mem_status.id.startsWith('page_')) {
+          rz_anon_mem_status.textContent = '[Reboot required]'
+        }
+        toast('Reboot to apply Anonymous Memory change')
+      } catch (_) {
+        if (!rz_anon_mem_switch.id.startsWith('page_')) {
+          rz_anon_mem_switch.checked = !wantEnabled
+        }
+        toast('Failed to update Anonymous Memory setting')
+      }
+    })
+  }
+
+  if (rz_zygote_next_switch) {
+    utils.addListener(rz_zygote_next_switch, 'change', async () => {
+      zygoteNextTouched = true
+      const wantEnabled = rz_zygote_next_switch.checked
+      try {
+        const cmd = wantEnabled
+          ? 'touch /data/adb/rezygisk_clean_zygote_next && chmod 644 /data/adb/rezygisk_clean_zygote_next'
+          : 'rm -f /data/adb/rezygisk_clean_zygote_next'
+        const res = await exec(cmd)
+        if (!res || res.errno !== 0) {
+          if (!rz_zygote_next_switch.id.startsWith('page_')) {
+            rz_zygote_next_switch.checked = !wantEnabled
+          }
+          toast('Failed to update zygote_next mount cleanup setting')
+          return
+        }
+
+        if (rz_zygote_next_status && !rz_zygote_next_status.id.startsWith('page_')) {
+          rz_zygote_next_status.textContent = '[Reboot required]'
+        }
+        toast('Reboot to apply zygote_next mount cleanup')
+      } catch (_) {
+        if (!rz_zygote_next_switch.id.startsWith('page_')) {
+          rz_zygote_next_switch.checked = !wantEnabled
+        }
+        toast('Failed to update zygote_next mount cleanup setting')
+      }
+    })
+  }
+
+  if (rz_anon_mem_switch) {
+    try {
+      const check = await exec('[ -f /data/adb/rezygisk_anon_mem ] && echo 1 || echo 0')
+      const enabled = (check.stdout || '').trim() === '1'
+      if (!rz_anon_mem_switch.id.startsWith('page_') && !anonTouched) {
+        rz_anon_mem_switch.checked = enabled
+      }
+
+      if (rz_anon_mem_status && !rz_anon_mem_status.id.startsWith('page_') && !anonTouched) {
+        const live = await exec('p=$(pidof -s zygote64 || pidof -s zygote); if [ -n "$p" ] && [ -r "/proc/$p/maps" ]; then grep -q "libzygisk.so" "/proc/$p/maps"; rc=$?; [ $rc -eq 0 ] && echo FILE || { [ $rc -eq 1 ] && echo ANON || echo UNKNOWN; }; else echo UNKNOWN; fi')
+        if (!rz_anon_mem_status.id.startsWith('page_') && !anonTouched) {
+          const state = (live.stdout || '').trim()
+          if (enabled && state === 'ANON') rz_anon_mem_status.textContent = '[Active]'
+          else if (enabled && state === 'FILE') rz_anon_mem_status.textContent = '[Reboot required]'
+          else if (!enabled && state === 'ANON') rz_anon_mem_status.textContent = '[Reboot required]'
+          else if (!enabled && state === 'FILE') rz_anon_mem_status.textContent = '[Off]'
+          else rz_anon_mem_status.textContent = '[Unknown]'
+        }
+      }
+    } catch (_) {
+      if (!rz_anon_mem_switch.id.startsWith('page_') && !anonTouched) {
+        rz_anon_mem_switch.checked = false
+      }
+    }
+  }
+
+  if (rz_zygote_next_switch) {
+    try {
+      const check = await exec('[ -f /data/adb/rezygisk_clean_zygote_next ] && echo 1 || echo 0')
+      const enabled = (check.stdout || '').trim() === '1'
+      if (!rz_zygote_next_switch.id.startsWith('page_') && !zygoteNextTouched) {
+        rz_zygote_next_switch.checked = enabled
+      }
+
+      if (rz_zygote_next_status && !rz_zygote_next_status.id.startsWith('page_') && !zygoteNextTouched) {
+        const live = await exec('p=$(pidof -s zygote_next); if [ -z "$p" ]; then echo NONE; elif [ -r "/proc/$p/mountinfo" ]; then grep -qE "( /adb/| /data/adb/modules| KSU | magisk | APatch )" "/proc/$p/mountinfo"; rc=$?; [ $rc -eq 0 ] && echo EXPOSED || { [ $rc -eq 1 ] && echo CLEAN || echo UNKNOWN; }; else echo UNKNOWN; fi')
+        if (!rz_zygote_next_status.id.startsWith('page_') && !zygoteNextTouched) {
+          const state = (live.stdout || '').trim()
+          if (state === 'NONE') rz_zygote_next_status.textContent = '[Not present]'
+          else if (state === 'CLEAN') rz_zygote_next_status.textContent = '[Clean]'
+          else if (state === 'EXPOSED') rz_zygote_next_status.textContent = enabled ? '[Reboot required]' : '[Exposed]'
+          else rz_zygote_next_status.textContent = '[Unknown]'
+        }
+      }
+    } catch (_) {
+      if (!rz_zygote_next_switch.id.startsWith('page_') && !zygoteNextTouched) {
+        rz_zygote_next_switch.checked = false
+      }
+    }
+  }
 }

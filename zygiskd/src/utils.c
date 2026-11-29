@@ -694,7 +694,7 @@ bool umount_root(struct root_impl impl) {
     bool should_unmount = false;
     if (strcmp(mount.source, source_name) == 0 || (impl.impl == Magisk && strcmp(mount.source, "worker") == 0)) should_unmount = true;
     if (strncmp(mount.target, "/data/adb/modules", strlen("/data/adb/modules")) == 0) should_unmount = true;
-    if (strncmp(mount.root, "/adb/modules/", strlen("/adb/modules/")) == 0) should_unmount = true;
+    if (strncmp(mount.root, "/adb/", strlen("/adb/")) == 0) should_unmount = true;
 
     if (!should_unmount) continue;
 
@@ -810,6 +810,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     LOGE("Failed to read from socket_parent: %s", strerror(errno));
 
     close(socket_parent);
+    waitpid(fork_pid, NULL, 0);
 
     return -1;
   }
@@ -818,6 +819,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     LOGE("Failed to umount root");
 
     close(socket_parent);
+    waitpid(fork_pid, NULL, 0);
 
     return -1;
   }
@@ -830,6 +832,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     LOGE("open: %s", strerror(errno));
 
     close(socket_parent);
+    waitpid(fork_pid, NULL, 0);
 
     return -1;
   }
@@ -840,6 +843,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
 
     close(ns_fd);
     close(socket_parent);
+    waitpid(fork_pid, NULL, 0);
 
     return -1;
   }
@@ -848,12 +852,15 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     LOGE("Failed to close socket_parent: %s", strerror(errno));
 
     close(ns_fd);
+    waitpid(fork_pid, NULL, 0);
 
     return -1;
   }
 
   if (waitpid(fork_pid, NULL, 0) == -1) {
     LOGE("waitpid: %s", strerror(errno));
+
+    close(ns_fd);
 
     return -1;
   }

@@ -69,13 +69,16 @@ clean:
 	rm -rf $(BUILD_DIR)/obj/$(BUILD_TYPE)/plti
 	rm -rf $(BUILD_DIR)/obj/$(BUILD_TYPE)/csoloader
 
-$(PLTI_LIB):
+PLTI_SRCS = $(shell find $(PLTI_DIR)/src -type f 2>/dev/null | sort)
+CSOLOADER_SRCS = $(shell find $(CSOLOADER_DIR)/src $(CSOLOADER_DIR)/include -type f 2>/dev/null | sort)
+
+$(PLTI_LIB): $(PLTI_SRCS)
 	@mkdir -p $(dir $@)
 	$(MAKE) -C $(PLTI_DIR) BUILD_TYPE=$(BUILD_TYPE) ARCH=$(ARCH) \
 		NDK_PATH=$(NDK_PATH) API_LEVEL=$(API_LEVEL)              \
 		out=$(BUILD_DIR)/obj/$(BUILD_TYPE)/plti/$(ARCH)
 
-$(CSOLOADER_LIB):
+$(CSOLOADER_LIB): $(CSOLOADER_SRCS)
 	@mkdir -p $(dir $@)
 	$(MAKE) -C $(CSOLOADER_DIR) BUILD_TYPE=$(BUILD_TYPE) ARCH=$(ARCH) \
 		NDK_PATH=$(NDK_PATH) API_LEVEL=$(API_LEVEL)                   \

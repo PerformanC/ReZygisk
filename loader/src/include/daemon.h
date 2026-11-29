@@ -19,6 +19,7 @@ enum rezygiskd_actions {
 
 struct zygisk_modules {
   char **modules;
+  int *fds;
   size_t modules_count;
 };
 

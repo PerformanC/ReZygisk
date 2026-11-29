@@ -65,7 +65,15 @@
       "moduleDevelopers": "모듈 개발자",
       "WebUIDevelopers": "WebUI 개발자",
       "orginalDevelopers": "원작 모듈 개발자",
-      "moduleLicense": "모듈 라이선스"
+      "moduleLicense": "모듈 라이선스",
+      "anonymousMemory": {
+        "title": "Anonymous memory",
+        "description": "Load ReZygisk and modules into anonymous memory to hide file paths in maps. Reboot to apply."
+      },
+      "cleanZygoteNext": {
+        "title": "Clean zygote_next mounts (Android 17+)",
+        "description": "Isolate /system/bin/zygote_next mount namespace and detach /adb mounts. Reboot to apply."
+      }
     },
     "mini_settings_language": {
       "title": "언어 변경"
