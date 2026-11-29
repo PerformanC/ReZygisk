@@ -74,6 +74,10 @@
       "cleanZygoteNext": {
         "title": "Clean zygote_next mounts (Android 17+)",
         "description": "Isolate /system/bin/zygote_next mount namespace and detach /adb mounts. Reboot to apply."
+      },
+      "autoDetachInit": {
+        "title": "Auto-detach from init",
+        "description": "Detach ptrace from PID 1 once zygote injection completes (takes effect on reboot)"
       }
     },
     "mini_settings_language": {

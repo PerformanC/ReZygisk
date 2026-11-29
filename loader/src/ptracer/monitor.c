@@ -17,6 +17,7 @@
 
 #define ZYGOTE_NEXT_PATH "/system/bin/zygote_next"
 #define CLEAN_ZYGOTE_NEXT_TOGGLE "/data/adb/rezygisk_clean_zygote_next"
+#define AUTO_DETACH_INIT_TOGGLE "/data/adb/rezygisk_auto_detach_init"
 
 #include "daemon.h"
 #include "socket_utils.h"
@@ -29,8 +30,10 @@
 #define STOPPED_WITH(sig, event) (WIFSTOPPED(sigchld_status) && (sigchld_status >> 8 == ((sig) | ((event) << 8))))
 
 static bool update_status(const char *message);
+static void maybe_auto_detach_init(void);
 
 const char *monitor_stop_reason = NULL;
+static bool zygote_next_cleaned = false;
 
 struct environment_information {
   char *root_impl;
@@ -460,6 +463,7 @@ void rezygiskd_listener_callback() {
         status->zygote_injected = true;
 
         update_status(NULL);
+        maybe_auto_detach_init();
 
         break;
       }
@@ -828,6 +832,8 @@ void sigchld_listener_callback() {
 
           LOGI("Stopped tracing init");
 
+          update_status(NULL);
+
           continue;
         }
 
@@ -917,6 +923,8 @@ void sigchld_listener_callback() {
 
             if (strcmp(program, ZYGOTE_NEXT_PATH) == 0) {
               clean_zygote_next_mount_ns(pid);
+              zygote_next_cleaned = true;
+              maybe_auto_detach_init();
 
               break;
             }
@@ -1011,13 +1019,40 @@ void sigchld_listener_stop() {
 static char pre_section[1024];
 static char post_section[1024];
 
+static void maybe_auto_detach_init(void) {
+  if (tracing_state != TRACING) return;
+  if (access(AUTO_DETACH_INIT_TOGGLE, F_OK) != 0) return;
+
+  bool all_injected = (!status64.supported || status64.zygote_injected) &&
+                      (!status32.supported || status32.zygote_injected);
+  if (!all_injected) return;
+
+  bool wait_zygote_next = (access(CLEAN_ZYGOTE_NEXT_TOGGLE, F_OK) == 0 &&
+                           access(ZYGOTE_NEXT_PATH, F_OK) == 0 &&
+                           !zygote_next_cleaned);
+  if (wait_zygote_next) {
+    LOGI("Deferring init auto-detach until zygote_next mount cleanup completes");
+    return;
+  }
+
+  LOGI("All supported zygotes injected, auto-detaching from init");
+  tracing_state = STOPPING;
+  monitor_stop_reason = "auto-detached";
+
+  if (ptrace(PTRACE_INTERRUPT, 1, 0, 0) == -1) {
+    PLOGE("failed to interrupt init for auto-detach");
+  }
+  update_status(NULL);
+}
+
 #define WRITE_STATUS_ABI(suffix)                                                     \
   if (status ## suffix.supported) {                                                  \
     strcat(status_text, ", ReZygisk " # suffix "-bit: ");                            \
                                                                                      \
-    if (tracing_state != TRACING) strcat(status_text, "❌");                         \
+    if (tracing_state == EXITING) strcat(status_text, "❌");                         \
     else if (status ## suffix.zygote_injected && status ## suffix.daemon_running)    \
       strcat(status_text, "✅");                                                     \
+    else if (tracing_state != TRACING) strcat(status_text, "❌");                    \
     else strcat(status_text, "⚠️");                                                  \
                                                                                      \
     if (!status ## suffix.daemon_running) {                                          \
@@ -1055,7 +1090,11 @@ static bool update_status(const char *message) {
     }
     case STOPPING: [[fallthrough]];
     case STOPPED: {
-      strcat(status_text, "⛔");
+      if (monitor_stop_reason && strcmp(monitor_stop_reason, "auto-detached") == 0) {
+        strcat(status_text, "✅(detached)");
+      } else {
+        strcat(status_text, "⛔");
+      }
 
       break;
     }

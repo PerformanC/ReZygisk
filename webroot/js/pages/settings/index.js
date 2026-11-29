@@ -81,9 +81,12 @@ export async function load() {
   const rz_anon_mem_status = document.getElementById('rz_anon_mem_status')
   const rz_zygote_next_switch = document.getElementById('rz_zygote_next_switch')
   const rz_zygote_next_status = document.getElementById('rz_zygote_next_status')
+  const rz_auto_detach_switch = document.getElementById('rz_auto_detach_switch')
+  const rz_auto_detach_status = document.getElementById('rz_auto_detach_status')
 
   let anonTouched = false
   let zygoteNextTouched = false
+  let autoDetachTouched = false
 
   if (rz_anon_mem_switch) {
     utils.addListener(rz_anon_mem_switch, 'change', async () => {
@@ -145,6 +148,36 @@ export async function load() {
     })
   }
 
+  if (rz_auto_detach_switch) {
+    utils.addListener(rz_auto_detach_switch, 'change', async () => {
+      autoDetachTouched = true
+      const wantEnabled = rz_auto_detach_switch.checked
+      try {
+        const cmd = wantEnabled
+          ? 'touch /data/adb/rezygisk_auto_detach_init && chmod 644 /data/adb/rezygisk_auto_detach_init'
+          : 'rm -f /data/adb/rezygisk_auto_detach_init'
+        const res = await exec(cmd)
+        if (!res || res.errno !== 0) {
+          if (!rz_auto_detach_switch.id.startsWith('page_')) {
+            rz_auto_detach_switch.checked = !wantEnabled
+          }
+          toast('Failed to update Auto-detach from init setting')
+          return
+        }
+
+        if (rz_auto_detach_status && !rz_auto_detach_status.id.startsWith('page_')) {
+          rz_auto_detach_status.textContent = '[Reboot required]'
+        }
+        toast('Reboot to apply Auto-detach from init setting')
+      } catch (_) {
+        if (!rz_auto_detach_switch.id.startsWith('page_')) {
+          rz_auto_detach_switch.checked = !wantEnabled
+        }
+        toast('Failed to update Auto-detach from init setting')
+      }
+    })
+  }
+
   if (rz_anon_mem_switch) {
     try {
       const check = await exec('[ -f /data/adb/rezygisk_anon_mem ] && echo 1 || echo 0')
@@ -192,6 +225,30 @@ export async function load() {
     } catch (_) {
       if (!rz_zygote_next_switch.id.startsWith('page_') && !zygoteNextTouched) {
         rz_zygote_next_switch.checked = false
+      }
+    }
+  }
+
+  if (rz_auto_detach_switch) {
+    try {
+      const check = await exec('[ -f /data/adb/rezygisk_auto_detach_init ] && echo 1 || echo 0')
+      const enabled = (check.stdout || '').trim() === '1'
+      if (!rz_auto_detach_switch.id.startsWith('page_') && !autoDetachTouched) {
+        rz_auto_detach_switch.checked = enabled
+      }
+
+      if (rz_auto_detach_status && !rz_auto_detach_status.id.startsWith('page_') && !autoDetachTouched) {
+        const live = await exec('if [ -r /proc/1/status ]; then tp=$(grep -m1 "^TracerPid:" /proc/1/status | tr -dc "0-9"); if [ "$tp" = "0" ]; then echo DETACHED; elif [ -n "$tp" ]; then echo TRACING; else echo UNKNOWN; fi; else echo UNKNOWN; fi')
+        if (!rz_auto_detach_status.id.startsWith('page_') && !autoDetachTouched) {
+          const state = (live.stdout || '').trim()
+          if (state === 'DETACHED') rz_auto_detach_status.textContent = '[Detached]'
+          else if (state === 'TRACING') rz_auto_detach_status.textContent = enabled ? '[Reboot required]' : '[Tracing]'
+          else rz_auto_detach_status.textContent = '[Unknown]'
+        }
+      }
+    } catch (_) {
+      if (!rz_auto_detach_switch.id.startsWith('page_') && !autoDetachTouched) {
+        rz_auto_detach_switch.checked = false
       }
     }
   }
