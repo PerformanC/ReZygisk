@@ -36,6 +36,13 @@ create_sys_perm() {
   chcon u:object_r:system_file:s0 $1
 }
 
+# INFO: On a userspace soft reboot, the existing monitor is still alive and
+#         watching Zygote via pidfd_open. Do NOT wipe $TMP_PATH (which would
+#         delete its active .sid socket and state.json) or spawn a duplicate.
+if pidof zygisk-ptrace64 >/dev/null 2>&1 || pidof zygisk-ptrace32 >/dev/null 2>&1; then
+  exit 0
+fi
+
 export TMP_PATH=/data/adb/rezygisk
 rm -rf "$TMP_PATH"
 
