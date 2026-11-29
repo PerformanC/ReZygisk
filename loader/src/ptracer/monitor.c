@@ -313,7 +313,8 @@ static size_t format_monitor_socket_path(char *out, size_t out_size) {
   } else {
     n = snprintf(out, out_size, "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
   }
-  return (n > 0 && (size_t)n < out_size) ? (size_t)n : (out_size - 1);
+  if (n < 0) return 0;
+  return (size_t)n < out_size ? (size_t)n : (out_size - 1);
 }
 
 bool rezygiskd_listener_init() {

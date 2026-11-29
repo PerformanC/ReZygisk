@@ -39,16 +39,18 @@ create_sys_perm() {
 export TMP_PATH=/data/adb/rezygisk
 rm -rf "$TMP_PATH"
 
-create_sys_perm $TMP_PATH
+mkdir -p "$TMP_PATH"
 
 # INFO: Generate a per-boot random socket prefix so /proc/net/unix does not expose
 #         static socket names (init_monitor / cp64.sock).
-SID=$(od -An -tx1 -N6 /dev/urandom 2>/dev/null | tr -d ' \n')
+SID=$(od -An -tx1 -N6 /dev/urandom 2>/dev/null | tr -dc '0-9a-f')
 if [ -n "$SID" ]; then
   printf '%s' "$SID" > "$TMP_PATH/.sid"
   chmod 444 "$TMP_PATH/.sid"
   chcon u:object_r:system_file:s0 "$TMP_PATH/.sid"
 fi
+
+create_sys_perm "$TMP_PATH"
 
 # INFO: We need to cleanup the module.prop to its default state before ReZygisk writes to it
 #         so that it never duplicates the module status in there.
