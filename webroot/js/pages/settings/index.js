@@ -274,7 +274,7 @@ export async function load() {
         const live = await exec('if [ -r /proc/1/status ]; then tp=$(grep -m1 "^TracerPid:" /proc/1/status | tr -dc "0-9"); if [ "$tp" = "0" ]; then echo DETACHED; elif [ -n "$tp" ]; then echo TRACING; else echo UNKNOWN; fi; else echo UNKNOWN; fi')
         if (!rz_auto_detach_status.id.startsWith('page_') && !autoDetachTouched) {
           const state = (live.stdout || '').trim()
-          if (state === 'DETACHED') rz_auto_detach_status.textContent = '[Detached]'
+          if (state === 'DETACHED') rz_auto_detach_status.textContent = enabled ? '[Detached]' : '[Reboot required]'
           else if (state === 'TRACING') rz_auto_detach_status.textContent = enabled ? '[Reboot required]' : '[Tracing]'
           else rz_auto_detach_status.textContent = '[Unknown]'
         }

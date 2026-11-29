@@ -12,6 +12,7 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <sys/system_properties.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 
@@ -424,12 +425,14 @@ void rezygiskd_listener_callback() {
           LOGI("Continue tracing init");
 
           tracing_state = TRACING;
+          monitor_stop_reason = NULL;
         } else if (tracing_state == STOPPED) {
           LOGI("Start tracing init");
 
           ptrace(PTRACE_SEIZE, 1, 0, PTRACE_O_TRACEFORK);
 
           tracing_state = TRACING;
+          monitor_stop_reason = NULL;
         }
 
         update_status(NULL);
@@ -1028,8 +1031,16 @@ static void maybe_auto_detach_init(void) {
   if (tracing_state != TRACING) return;
   if (access(AUTO_DETACH_INIT_TOGGLE, F_OK) != 0) return;
 
-  bool all_injected = (!status64.supported || status64.zygote_injected) &&
-                      (!status32.supported || status32.zygote_injected);
+  char ro_zygote[PROP_VALUE_MAX] = { 0 };
+  __system_property_get("ro.zygote", ro_zygote);
+
+  bool expect64 = strstr(ro_zygote, "64") != NULL || status64.supported;
+  bool expect32 = strstr(ro_zygote, "32") != NULL || status32.supported;
+  if (!expect64 && !expect32) return;
+
+  bool all_injected = (!expect64 || status64.zygote_injected) &&
+                      (!expect32 || status32.zygote_injected) &&
+                      (status64.zygote_injected || status32.zygote_injected);
   if (!all_injected) return;
 
   bool wait_zygote_next = (access(CLEAN_ZYGOTE_NEXT_TOGGLE, F_OK) == 0 &&
@@ -1040,13 +1051,14 @@ static void maybe_auto_detach_init(void) {
     return;
   }
 
+  if (ptrace(PTRACE_INTERRUPT, 1, 0, 0) == -1) {
+    PLOGE("failed to interrupt init for auto-detach");
+    return;
+  }
+
   LOGI("All supported zygotes injected, auto-detaching from init");
   tracing_state = STOPPING;
   monitor_stop_reason = "auto-detached";
-
-  if (ptrace(PTRACE_INTERRUPT, 1, 0, 0) == -1) {
-    PLOGE("failed to interrupt init for auto-detach");
-  }
   update_status(NULL);
 }
 
