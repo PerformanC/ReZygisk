@@ -734,6 +734,13 @@ bool umount_root(struct root_impl impl) {
 }
 
 static void lock_clean_mns_propagation(void) {
+  /* Non-recursive MS_PRIVATE on "/" blocks late bind mounts on
+     system-as-root paths (e.g. /system/etc/security/cacerts) while
+     keeping /storage, /mnt, and /data as MS_SLAVE. */
+  if (mount(NULL, "/", NULL, MS_PRIVATE, NULL) == -1 && errno != EINVAL) {
+    LOGW("Failed to set MS_PRIVATE on /: %s", strerror(errno));
+  }
+
   static const char *const paths[] = {
     "/apex", "/system", "/vendor", "/product", "/system_ext"
   };

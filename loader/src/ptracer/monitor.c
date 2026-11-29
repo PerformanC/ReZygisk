@@ -180,6 +180,11 @@ static void clean_zygote_next_mount_ns(pid_t pid) {
         if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) == 0) {
           unmount_root_mounts_in_current_ns();
 
+          /* Non-recursive MS_PRIVATE on "/" blocks late bind mounts on
+             system-as-root paths (e.g. /system/etc/security/cacerts) while
+             keeping /storage, /mnt, and /data as MS_SLAVE. */
+          (void)mount(NULL, "/", NULL, MS_PRIVATE, NULL);
+
           static const char *const priv_paths[] = {
             "/apex", "/system", "/vendor", "/product", "/system_ext"
           };
@@ -1124,7 +1129,7 @@ static bool update_status(const char *message) {
 
     fprintf(json, "  \"monitor\": {\n");
     fprintf(json, "    \"state\": \"%d\"", tracing_state);
-    if (monitor_stop_reason) fprintf(json, ",\n    \"reason\": \"%s\",\n", monitor_stop_reason);
+    if (monitor_stop_reason) fprintf(json, ",\n    \"reason\": \"%s\"\n", monitor_stop_reason);
     else fprintf(json, "\n");
 
     if (status64.supported || status32.supported)
