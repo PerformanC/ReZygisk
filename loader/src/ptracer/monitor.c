@@ -233,12 +233,14 @@ void rezygiskd_listener_callback() {
         if (tracing_state == STOPPING) {
           LOGI("Continue tracing init");
 
+          monitor_stop_reason = NULL;
           tracing_state = TRACING;
         } else if (tracing_state == STOPPED) {
           LOGI("Start tracing init");
 
           ptrace(PTRACE_SEIZE, 1, 0, PTRACE_O_TRACEFORK);
 
+          monitor_stop_reason = NULL;
           tracing_state = TRACING;
         }
 
@@ -897,7 +899,7 @@ static bool update_status(const char *message) {
 
     fprintf(json, "  \"monitor\": {\n");
     fprintf(json, "    \"state\": \"%d\"", tracing_state);
-    if (monitor_stop_reason) fprintf(json, ",\n    \"reason\": \"%s\",\n", monitor_stop_reason);
+    if (monitor_stop_reason) fprintf(json, ",\n    \"reason\": \"%s\"\n", monitor_stop_reason);
     else fprintf(json, "\n");
 
     if (status64.supported || status32.supported)
