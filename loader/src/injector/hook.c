@@ -1105,7 +1105,7 @@ static bool load_modules_only(void) {
            Zygote library and the available modules in ReZygiskd. */
       /* TODO: Update the list of modules for ReZygisk monitor, so that it can update
                  for WebUI. That is simply cosmetic, though. */
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(zygisk_module_length);
 
       continue;
     }
@@ -1116,7 +1116,7 @@ static bool load_modules_only(void) {
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(zygisk_module_length);
 
       continue;
     }
@@ -1130,7 +1130,7 @@ static bool load_modules_only(void) {
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(zygisk_module_length);
 
       continue;
     }
@@ -1206,7 +1206,7 @@ static void rz_app_specialize_pre(struct zygisk_context *ctx) {
              any area.
   */
   uid_t uid = *ctx->args.app->uid;
-  if (IS_ISOLATED_SERVICE(uid) && ctx->args.app->app_data_dir) {
+  if (IS_ISOLATED_SERVICE(uid) && ctx->args.app->app_data_dir && *ctx->args.app->app_data_dir) {
     /* INFO: If the app is an isolated service, we use the UID of the
                app's process data directory, which is the UID of the
                app itself, which root implementations actually use.

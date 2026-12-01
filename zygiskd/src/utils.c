@@ -773,7 +773,14 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     }
 
     if (mns_state == Clean) {
-      unshare(CLONE_NEWNS);
+      if (unshare(CLONE_NEWNS) == -1) {
+        LOGE("unshare(CLONE_NEWNS): %s", strerror(errno));
+
+        if (write_uint8_t(socket_child, 0) == -1)
+          LOGE("Failed to write to socket_child: %s", strerror(errno));
+
+        goto finalize_mns_fork;
+      }
 
       if (!umount_root(impl)) {
         LOGE("Failed to umount root");
@@ -810,6 +817,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     LOGE("Failed to read from socket_parent: %s", strerror(errno));
 
     close(socket_parent);
+    waitpid(fork_pid, NULL, 0);
 
     return -1;
   }
@@ -818,6 +826,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     LOGE("Failed to umount root");
 
     close(socket_parent);
+    waitpid(fork_pid, NULL, 0);
 
     return -1;
   }
@@ -825,11 +834,12 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
   char ns_path[PATH_MAX];
   snprintf(ns_path, PATH_MAX, "/proc/%d/ns/mnt", fork_pid);
 
-  int ns_fd = open(ns_path, O_RDONLY);
+  int ns_fd = open(ns_path, O_RDONLY | O_CLOEXEC);
   if (ns_fd == -1) {
     LOGE("open: %s", strerror(errno));
 
     close(socket_parent);
+    waitpid(fork_pid, NULL, 0);
 
     return -1;
   }
@@ -840,6 +850,7 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
 
     close(ns_fd);
     close(socket_parent);
+    waitpid(fork_pid, NULL, 0);
 
     return -1;
   }
@@ -848,12 +859,15 @@ int save_mns_fd(int pid, enum MountNamespaceState mns_state, struct root_impl im
     LOGE("Failed to close socket_parent: %s", strerror(errno));
 
     close(ns_fd);
+    waitpid(fork_pid, NULL, 0);
 
     return -1;
   }
 
   if (waitpid(fork_pid, NULL, 0) == -1) {
     LOGE("waitpid: %s", strerror(errno));
+
+    close(ns_fd);
 
     return -1;
   }
