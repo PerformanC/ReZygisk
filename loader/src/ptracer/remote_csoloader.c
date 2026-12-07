@@ -25,7 +25,7 @@
   #define ALIGN_DOWN(x, a) ((x) & ~((a)-1))
 #endif
 #ifndef ALIGN_UP
-  #define ALIGN_UP(x, a) (((x) + ((a)-1)) & ~((a)-1))
+  #define ALIGN_UP(x, a) (((x) + ((a)-1)) & ~((size_t)(a)-1))
 #endif
 
 static uintptr_t page_start(uintptr_t addr, size_t page_size) {

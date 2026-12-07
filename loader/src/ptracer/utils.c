@@ -885,7 +885,7 @@ long remote_syscall(int pid, struct user_regs_struct *regs, uintptr_t syscall_ga
     /* INFO: Handle Thumb mode */
     unsigned long CPSR_T_MASK = 1lu << 5;
     if ((syscall_gadget & 1) != 0) {
-      regs->REG_IP = syscall_gadget & ~1;
+      regs->REG_IP = syscall_gadget & ~(uintptr_t)1;
       regs->uregs[16] |= CPSR_T_MASK;
     } else {
       regs->uregs[16] &= ~CPSR_T_MASK;
