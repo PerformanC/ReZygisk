@@ -8,7 +8,7 @@
 #include "ptrace_clear.h"
 
 __attribute__((visibility("default")))
-void entry(void *addr, size_t size, int tango_flag) {
+void entry(void *addr, size_t size, int tango_flag, int clear_ptrace_msg) {
   LOGD("ReZygisk%s library injected, version %s", tango_flag ? " [TANGO]" : "", ZKSU_VERSION);
 
   start_addr = addr;
@@ -27,9 +27,8 @@ void entry(void *addr, size_t size, int tango_flag) {
   LOGD("start plt hooking");
   hook_functions();
 
-  struct kernel_version version = parse_kversion();
-  if (version.major > 3 || (version.major == 3 && version.minor >= 8)) {
-    LOGD("Supported kernel version %d.%d.%d, sending seccomp event", version.major, version.minor, version.patch);
+  if (clear_ptrace_msg) {
+    LOGD("Stale ptrace_message detected, sending seccomp event");
 
     perform_ptrace_message_clear();
   }
