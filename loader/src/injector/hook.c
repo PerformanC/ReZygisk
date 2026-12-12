@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -123,9 +124,8 @@ struct plt_hook_entry {
 };
 
 struct jni_hook_entry {
-  char *class_name;
-  JNINativeMethod *methods;
-  size_t methods_count;
+  uintptr_t orig;
+  uintptr_t backup;
 };
 
 struct plti plti_ctx;
@@ -159,38 +159,6 @@ static bool plt_hook_list_add(const char *lib_path, const char *symbol, void *ne
   plt_hook_list_count++;
 
   return true;
-}
-
-/* INFO: Helper function to add to JNI hook list */
-static void jni_hook_list_add(const char *class_name, JNINativeMethod *methods, size_t count) {
-  struct jni_hook_entry *new_jni_hook_list = realloc(jni_hook_list, (jni_hook_list_count + 1) * sizeof(struct jni_hook_entry));
-  if (!new_jni_hook_list) {
-    LOGE("Failed to reallocate buffer for JNI hook list");
-
-    return;
-  }
-  jni_hook_list = new_jni_hook_list;
-
-  jni_hook_list[jni_hook_list_count].class_name = strdup(class_name);
-  if (!jni_hook_list[jni_hook_list_count].class_name) {
-    LOGE("Failed to duplicate class name for hook list");
-
-    return;
-  }
-
-  jni_hook_list[jni_hook_list_count].methods = malloc(count * sizeof(JNINativeMethod));
-  if (!jni_hook_list[jni_hook_list_count].methods) {
-    LOGE("Failed to allocate memory for methods in hook list");
-
-    free(jni_hook_list[jni_hook_list_count].class_name);
-
-    return;
-  }
-
-  memcpy(jni_hook_list[jni_hook_list_count].methods, methods, count * sizeof(JNINativeMethod));
-
-  jni_hook_list[jni_hook_list_count].methods_count = count;
-  jni_hook_list_count++;
 }
 
 static bool update_mnt_ns(enum mount_namespace_state mns_state, bool dry_run) {
@@ -239,8 +207,14 @@ static bool update_mnt_ns(enum mount_namespace_state mns_state, bool dry_run) {
            by caching the pid in fork_pre function and only performing fork if the pid
            is non-0, or in other words, if we (libzygisk.so) already forked.
 */
+static void sync_art_pages(void);
 DCL_HOOK_FUNC(int, fork) {
-  return (g_ctx && g_ctx->pid >= 0) ? g_ctx->pid : old_fork();
+  if (g_ctx && g_ctx->pid >= 0) return g_ctx->pid;
+
+  /* INFO: Sync ART pages so the forked child doesn't inherit stale pages */
+  sync_art_pages();
+
+  return old_fork();
 }
 
 /* INFO: file_path is a std::string in the actual class. We represent it as opaque bytes. */
@@ -405,6 +379,76 @@ DCL_HOOK_FUNC(int, property_get, const char *key, char *value, const char *defau
 
 #undef DCL_HOOK_FUNC
 
+static void stash_art_page(uintptr_t addr) {
+  size_t pagesize = (size_t)getpagesize();
+  uintptr_t page = addr & ~(pagesize - 1);
+
+  for (size_t i = 0; i < jni_hook_list_count; i++) {
+    if (jni_hook_list[i].orig == page) return;
+  }
+
+  struct jni_hook_entry *tmp_jni_hook_list = realloc(jni_hook_list, (jni_hook_list_count + 1) * sizeof(struct jni_hook_entry));
+  if (!tmp_jni_hook_list) {
+    LOGE("Failed to reallocate buffer for JNI hook list");
+
+    return;
+  }
+  jni_hook_list = tmp_jni_hook_list;
+
+  /* INFO: Reserve in the highest free address below the stack (past stack_guard_gap)
+             so moving the backup VMA back never leaves a VMA gap. */
+  void *backup = MAP_FAILED;
+  struct rlimit stack_limit;
+  if (getrlimit(RLIMIT_STACK, &stack_limit) == 0 && stack_limit.rlim_cur != RLIM_INFINITY) {
+    uintptr_t sp_page = (uintptr_t)&stack_limit & ~(pagesize - 1);
+    uintptr_t offset = (uintptr_t)stack_limit.rlim_cur + pagesize * 257;
+
+    uintptr_t hint = sp_page > offset ? sp_page - offset : 0;
+    uintptr_t lowest = 0;
+    while (hint > lowest) {
+      void *base = mmap((void *)hint, pagesize, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+      if (base == MAP_FAILED) break;
+
+      if ((uintptr_t)base == hint) {
+        backup = base;
+
+        break;
+      }
+
+      if (!lowest) lowest = (uintptr_t)base;
+      munmap(base, pagesize);
+
+      if (hint < pagesize) break;
+      hint -= pagesize;
+    }
+  }
+
+  if (backup == MAP_FAILED) {
+    LOGE("Failed to allocate backup page for ART page at %p", (void *)page);
+
+    return;
+  }
+
+  if (mremap((void *)page, pagesize, pagesize, MREMAP_FIXED | MREMAP_MAYMOVE, backup) == MAP_FAILED) {
+    PLOGE("Failed to move ART page at %p to backup", (void *)page);
+
+    munmap(backup, pagesize);
+
+    return;
+  }
+
+  if (mmap((void *)page, pagesize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED) {
+    PLOGE("Failed to map anonymous ART page at %p", (void *)page);
+
+    mremap(backup, pagesize, pagesize, MREMAP_FIXED | MREMAP_MAYMOVE, (void *)page);
+
+    return;
+  }
+
+  memcpy((void *)page, backup, pagesize);
+  jni_hook_list[jni_hook_list_count++] = (struct jni_hook_entry){ .orig = page, .backup = (uintptr_t)backup };
+}
+
 static bool can_hook_jni = false;
 static jint MODIFIER_NATIVE = 0;
 static jmethodID member_getModifiers = NULL;
@@ -454,6 +498,8 @@ void hook_jni_methods(JNIEnv *env, const char *clz, JNINativeMethod *methods, in
     }
 
     void *art_method = amethod_from_reflected_method(env, method);
+    stash_art_page((uintptr_t)art_method + data_offset);
+
     if (hooks_count < 32)
       hooks[hooks_count++] = *nm;
 
@@ -477,6 +523,33 @@ void hook_jni_methods(JNIEnv *env, const char *clz, JNINativeMethod *methods, in
 
 /* INFO: JNI method hook definitions */
 #include "jni_hooks.h"
+
+/* INFO: Sync non-ReZygisk ART mutations into backup so forked children/USAPs inherit
+           an up-to-date page. */
+static void sync_art_pages(void) {
+  if (!jni_hook_list_count) return;
+
+  size_t pagesize = (size_t)getpagesize();
+
+  for (size_t i = 0; i < jni_hook_list_count; i++) {
+    struct jni_hook_entry *entry = &jni_hook_list[i];
+
+    for (size_t offset = 0; offset < pagesize; offset += sizeof(uintptr_t)) {
+      uintptr_t orig_val = *(uintptr_t *)(entry->orig + offset);
+      uintptr_t backup_val = *(uintptr_t *)(entry->backup + offset);
+      if (orig_val == backup_val) continue;
+
+      if (backup_val && (
+          backup_val == (uintptr_t)nativeForkAndSpecialize_orig ||
+          backup_val == (uintptr_t)nativeSpecializeAppProcess_orig ||
+          backup_val == (uintptr_t)nativeForkSystemServer_orig)) {
+        continue;
+      }
+
+      *(uintptr_t *)(entry->backup + offset) = orig_val;
+    }
+  }
+}
 
 /* INFO: Collect candidate libraries across Bionic, ReZygisk, and loaded modules without procfs */
 static int collect_dl_libs(struct dl_phdr_info *info, size_t size, void *data) {
@@ -997,7 +1070,7 @@ static void rz_fork_pre(struct zygisk_context *ctx) {
               First block SIGCHLD, unblock after original fork is done.
   */
   sigmask(SIG_BLOCK, SIGCHLD);
-  ctx->pid = old_fork();
+  ctx->pid = new_fork();
   if (ctx->pid != 0 || FLAG_GET(ctx, SKIP_FD_SANITIZATION)) return;
 
   /* INFO: Record all open fds */
@@ -1409,27 +1482,24 @@ static void rz_cleanup(struct zygisk_context *ctx) {
 
   should_unmap_zygisk = true;
 
-  /* INFO: Unhook JNI methods */
-  for (size_t i = 0; i < jni_hook_list_count; i++) {
-    struct jni_hook_entry *entry = &jni_hook_list[i];
-    jclass jc = (*ctx->env)->FindClass(ctx->env, entry->class_name);
-    if (jc) {
-      if (entry->methods_count > 0 && (*ctx->env)->RegisterNatives(ctx->env, jc, entry->methods, (jint)entry->methods_count) != 0) {
-        LOGE("Failed to restore JNI hook of class [%s]", entry->class_name);
+  /* INFO: Restore all ART pages that were stashed by ReZygisk before restoring the JNI hooks. */
+  sync_art_pages();
+
+  if (jni_hook_list) {
+    size_t pagesize = (size_t)getpagesize();
+
+    for (size_t i = 0; i < jni_hook_list_count; i++) {
+      if (mremap((void *)jni_hook_list[i].backup, pagesize, pagesize, MREMAP_FIXED | MREMAP_MAYMOVE, (void *)jni_hook_list[i].orig) == MAP_FAILED) {
+        PLOGE("Failed to restore stashed ART page");
 
         should_unmap_zygisk = false;
       }
-
-      (*ctx->env)->DeleteLocalRef(ctx->env, jc);
     }
 
-    free(entry->class_name);
-    free(entry->methods);
+    free(jni_hook_list);
+    jni_hook_list = NULL;
+    jni_hook_list_count = 0;
   }
-
-  free(jni_hook_list);
-  jni_hook_list = NULL;
-  jni_hook_list_count = 0;
 
   for (size_t i = 0; i < ctx->register_info_count; i++) {
     regfree(&ctx->register_info[i].regex);
