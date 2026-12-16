@@ -1,6 +1,8 @@
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 
 #include <unistd.h>
 #include <sys/socket.h>
@@ -41,9 +43,34 @@ ssize_t write_loop(int fd, const void *buf, size_t count) {
 ssize_t read_loop_offset(int fd, void *buf, size_t count, off_t offset) {
   size_t read_bytes = 0;
   while (read_bytes < count) {
-    ssize_t ret;
-    if (offset == 0) ret = TEMP_FAILURE_RETRY(read(fd, (char *)buf + read_bytes, count - read_bytes));
-    else ret = TEMP_FAILURE_RETRY(pread(fd, (char *)buf + read_bytes, count - read_bytes, offset + read_bytes));
+    ssize_t ret = TEMP_FAILURE_RETRY(pread(fd, (char *)buf + read_bytes, count - read_bytes, offset + (off_t)read_bytes));
+    if (ret == -1) {
+      if (errno == EAGAIN) {
+        LOGW("Got EAGAIN while reading from fd %d, retrying...\n", fd);
+
+        /* INFO: Sleep for 1ms*/
+        usleep(1000);
+
+        continue;
+      }
+
+      PLOGE("pread");
+
+      return -1;
+    }
+
+    if (ret == 0) return read_bytes;
+
+    read_bytes += ret;
+  }
+
+  return (ssize_t)read_bytes;
+}
+
+ssize_t read_loop(int fd, void *buf, size_t count) {
+  size_t read_bytes = 0;
+  while (read_bytes < count) {
+    ssize_t ret = TEMP_FAILURE_RETRY(read(fd, (char *)buf + read_bytes, count - read_bytes));
     if (ret == -1) {
       if (errno == EAGAIN) {
         LOGW("Got EAGAIN while reading from fd %d, retrying...\n", fd);
@@ -67,12 +94,13 @@ ssize_t read_loop_offset(int fd, void *buf, size_t count, off_t offset) {
   return (ssize_t)read_bytes;
 }
 
-ssize_t read_loop(int fd, void *buf, size_t count) {
-  return read_loop_offset(fd, buf, count, 0);
-}
-
 ssize_t write_fd(int fd, int sendfd) {
-  char cmsgbuf[CMSG_SPACE(sizeof(int))];
+  union {
+    struct cmsghdr align;
+    char buf[CMSG_SPACE(sizeof(int))];
+  } cmsgbuf;
+  memset(&cmsgbuf, 0, sizeof(cmsgbuf));
+
   char buf[1] = { 0 };
 
   struct iovec iov = {
@@ -83,8 +111,8 @@ ssize_t write_fd(int fd, int sendfd) {
   struct msghdr msg = {
     .msg_iov = &iov,
     .msg_iovlen = 1,
-    .msg_control = cmsgbuf,
-    .msg_controllen = sizeof(cmsgbuf)
+    .msg_control = cmsgbuf.buf,
+    .msg_controllen = sizeof(cmsgbuf.buf)
   };
 
   struct cmsghdr *cmsg = CMSG_FIRSTHDR(&msg);
@@ -94,7 +122,7 @@ ssize_t write_fd(int fd, int sendfd) {
 
   memcpy(CMSG_DATA(cmsg), &sendfd, sizeof(int));
 
-  ssize_t ret = sendmsg(fd, &msg, 0);
+  ssize_t ret = TEMP_FAILURE_RETRY(sendmsg(fd, &msg, 0));
   if (ret == -1) {
     PLOGE("sendmsg");
 
@@ -106,22 +134,26 @@ ssize_t write_fd(int fd, int sendfd) {
 
 /* TODO: Standardize how to log errors */
 int read_fd(int fd) {
-  char cmsgbuf[CMSG_SPACE(sizeof(int))];
+  union {
+    struct cmsghdr align;
+    char buf[CMSG_SPACE(sizeof(int))];
+  } cmsgbuf;
+  memset(&cmsgbuf, 0, sizeof(cmsgbuf));
 
-  int cnt = 1;
+  char buf[1] = { 0 };
   struct iovec iov = {
-    .iov_base = &cnt,
-    .iov_len = sizeof(cnt)
+    .iov_base = buf,
+    .iov_len = sizeof(buf)
   };
 
   struct msghdr msg = {
     .msg_iov = &iov,
     .msg_iovlen = 1,
-    .msg_control = cmsgbuf,
-    .msg_controllen = sizeof(cmsgbuf)
+    .msg_control = cmsgbuf.buf,
+    .msg_controllen = sizeof(cmsgbuf.buf)
   };
 
-  ssize_t ret = TEMP_FAILURE_RETRY(recvmsg(fd, &msg, MSG_WAITALL));
+  ssize_t ret = TEMP_FAILURE_RETRY(recvmsg(fd, &msg, MSG_WAITALL | MSG_CMSG_CLOEXEC));
   if (ret == -1) {
     PLOGE("recvmsg");
 
@@ -172,6 +204,12 @@ char *read_string(int fd) {
   ssize_t read_bytes = read_loop(fd, &str_len, sizeof(size_t));
   if (read_bytes != (ssize_t)sizeof(size_t)) {
     LOGE("Failed to read string length: Not all bytes were read (%zd != %zu).\n", read_bytes, sizeof(size_t));
+
+    return NULL;
+  }
+
+  if (str_len >= (size_t)SSIZE_MAX) {
+    LOGE("String length overflow");
 
     return NULL;
   }

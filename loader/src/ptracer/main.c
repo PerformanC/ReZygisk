@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <limits.h>
 
 #include "daemon.h"
 #include "monitor.h"
@@ -21,13 +23,21 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--tango") == 0) is_tango = true;
       }
 
+      errno = 0;
+      char *end = NULL;
+      long pid = strtol(argv[2], &end, 10);
+      if (errno != 0 || !end || *end != '\0' || pid <= 1 || pid > INT_MAX) {
+        printf("[ReZygisk]: Invalid pid: %s\n", argv[2]);
+
+        return 1;
+      }
+
       /* INFO: We need to be fast enough to not miss Tango's injection point,
                  so we just delay for Tango Zygote. */
       if (do_restart && !is_tango) rezygiskd_zygote_restart();
 
-      long pid = strtol(argv[2], 0, 0);
-      if (!trace_zygote(pid, is_tango)) {
-        kill(pid, SIGKILL);
+      if (!trace_zygote((int)pid, is_tango)) {
+        kill((pid_t)pid, SIGKILL);
 
         return 1;
       }
@@ -35,7 +45,7 @@ int main(int argc, char **argv) {
       if (do_restart && is_tango) rezygiskd_zygote_restart();
 
       return 0;
-  } else if (argc >= 2 && strcmp(argv[1], "ctl") == 0) {
+  } else if (argc >= 3 && strcmp(argv[1], "ctl") == 0) {
     enum rezygiskd_command command;
 
     if (strcmp(argv[2], "start") == 0) command = START;
@@ -61,8 +71,14 @@ int main(int argc, char **argv) {
 
     return 0;
   } else if (argc >= 2 && strcmp(argv[1], "info") == 0) {
-    struct rezygisk_info info;
+    struct rezygisk_info info = { 0 };
     rezygiskd_get_info(&info);
+
+    if (!info.running) {
+      printf("Daemon is not running.\n");
+
+      return 1;
+    }
 
     printf("Daemon process PID: %d\n", info.pid);
 
