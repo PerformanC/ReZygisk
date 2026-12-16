@@ -15,6 +15,8 @@ if [ ! -f "$MODDIR/disable" ]; then
 fi
 
 # INFO: Resets ReZygisk's module.prop to its default state which is saved upon installation.
-cp "$MODDIR/module.prop.bak" "$MODDIR/module.prop"
+if [ -f "$MODDIR/module.prop.bak" ]; then
+  cp "$MODDIR/module.prop.bak" "$MODDIR/module.prop"
+fi
 
 exit 0
