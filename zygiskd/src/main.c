@@ -31,7 +31,7 @@ int main(int argc, char *argv[]) {
     }
 
     else if (strcmp(argv[1], "root") == 0) {
-      root_impls_setup();
+      root_impls_setup(false);
 
       struct root_impl impl;
       get_impl(&impl);
@@ -40,6 +40,8 @@ int main(int argc, char *argv[]) {
       stringify_root_impl_name(impl, impl_name);
 
       LOGI("Root implementation: %s", impl_name);
+
+      root_impl_cleanup();
 
       return 0;
     }
@@ -56,8 +58,7 @@ int main(int argc, char *argv[]) {
 
     return 1;
   }
-  root_impls_setup();
-  zygiskd_start(argv);
+  root_impls_setup(true);
 
-  return 0;
+  return zygiskd_start(argv);
 }

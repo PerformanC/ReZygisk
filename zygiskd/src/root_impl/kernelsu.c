@@ -1,6 +1,7 @@
 #include <string.h>
 #include <errno.h>
 
+#include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/prctl.h>
@@ -47,6 +48,7 @@ struct ksu_get_manager_uid_cmd {
 
 struct ksu_set_feature_cmd {
   uint32_t feature_id;
+  uint32_t _pad;
   uint64_t value;
 };
 
@@ -70,7 +72,7 @@ static bool supports_manager_uid_retrieval = false;
 static bool ksu_uses_new_ksuctl = false;
 
 void ksu_get_existence(struct root_impl_state *state) {
-  char platform[PROP_VALUE_MAX];
+  char platform[PROP_VALUE_MAX] = { 0 };
   get_property("ro.board.platform", platform);
 
   /* INFO: On Waydroid, the SYS_reboot call will trigger a SIGSYS signal, resulting
@@ -107,6 +109,7 @@ void ksu_get_existence(struct root_impl_state *state) {
       state->state = Supported;
 
       char mode[16] = { 0 };
+      reply_ok = 0;
       prctl(KSU_INSTALL_MAGIC1, CMD_HOOK_MODE, mode, NULL, &reply_ok);
 
       if (mode[0] != '\0') state->variant = KNext;
@@ -117,7 +120,9 @@ void ksu_get_existence(struct root_impl_state *state) {
       /* INFO: CMD_GET_MANAGER_UID is a KernelSU Next feature, however we won't
                 limit to KernelSU Next only in case other forks wish to implement
                 it. */
-      prctl(KSU_INSTALL_MAGIC1, CMD_GET_MANAGER_UID, NULL, NULL, &reply_ok);
+      uid_t probe_uid = 0;
+      reply_ok = 0;
+      prctl(KSU_INSTALL_MAGIC1, CMD_GET_MANAGER_UID, &probe_uid, NULL, &reply_ok);
 
       if (reply_ok == KSU_INSTALL_MAGIC1) {
         LOGI("KernelSU implementation supports CMD_GET_MANAGER_UID.\n");
@@ -131,8 +136,13 @@ void ksu_get_existence(struct root_impl_state *state) {
     return;
   }
 
+  fcntl(ksu_fd, F_SETFD, FD_CLOEXEC);
+
   if (access("/data/adb/ksu/bin/ksud", F_OK) == -1) {
     LOGW("KernelSU (ioctl) detected, but ksud not found.");
+
+    close(ksu_fd);
+    ksu_fd = -1;
 
     state->state = Inexistent;
 
@@ -141,8 +151,23 @@ void ksu_get_existence(struct root_impl_state *state) {
 
   ksu_uses_new_ksuctl = true;
 
+  struct ksu_get_hook_mode_cmd hook_mode_cmd = { 0 };
+  if (ioctl(ksu_fd, KSU_IOCTL_GET_HOOK_MODE, &hook_mode_cmd) == 0 && hook_mode_cmd.mode[0] != '\0')
+    state->variant = KNext;
+  else
+    state->variant = KOfficial;
+
+  variant = state->variant;
+
+  state->state = Supported;
+}
+
+void ksu_disable_kernel_umount(void) {
+  if (!ksu_uses_new_ksuctl || ksu_fd == -1) return;
+
   struct ksu_set_feature_cmd cmd = {
     .feature_id = 1, /* INFO: kernel_umount */
+    ._pad = 0,
     .value = 0
   };
 
@@ -152,14 +177,6 @@ void ksu_get_existence(struct root_impl_state *state) {
 
     /* INFO: Not a fatal error, just log and continue */
   }
-
-  struct ksu_get_hook_mode_cmd hook_mode_cmd = { 0 };
-  ioctl(ksu_fd, KSU_IOCTL_GET_HOOK_MODE, &hook_mode_cmd);
-
-  if (hook_mode_cmd.mode[0] != '\0') state->variant = KNext;
-  else state->variant = KOfficial;
-
-  state->state = Supported;
 }
 
 bool ksu_uid_granted_root(uid_t uid) {
@@ -172,6 +189,8 @@ bool ksu_uid_granted_root(uid_t uid) {
 
     return granted;
   }
+
+  if (ksu_fd == -1) return false;
 
   struct ksu_uid_granted_root_cmd cmd = {
     .uid = uid,
@@ -197,6 +216,8 @@ bool ksu_uid_should_umount(uid_t uid) {
 
     return should_umount;
   }
+
+  if (ksu_fd == -1) return false;
 
   struct ksu_uid_should_umount_cmd cmd = {
     .uid = uid,
@@ -225,7 +246,8 @@ bool ksu_uid_is_manager(uid_t uid) {
       uid_t manager_uid = 0;
       prctl(KSU_INSTALL_MAGIC1, CMD_GET_MANAGER_UID, &manager_uid, NULL, &reply_ok);
 
-      return APP_ID(uid) == APP_ID(manager_uid);
+      if (reply_ok == KSU_INSTALL_MAGIC1 && manager_uid != 0 && manager_uid != (uid_t)-1)
+        return APP_ID(uid) == APP_ID(manager_uid);
     }
 
     uid_t manager_uid = uid_from_pkg(ksu_manager_pkgs[variant]);
@@ -238,13 +260,17 @@ bool ksu_uid_is_manager(uid_t uid) {
     return APP_ID(uid) == manager_uid;
   }
 
+  if (ksu_fd == -1) return false;
+
   /* INFO: If it uses ioctl, it already has support to get manager UID operation */
-  struct ksu_get_manager_uid_cmd cmd;
+  struct ksu_get_manager_uid_cmd cmd = { 0 };
   if (ioctl(ksu_fd, KSU_IOCTL_GET_MANAGER_UID, &cmd) == -1) {
     LOGE("Failed to ioctl KSU_IOCTL_GET_MANAGER_UID: %s\n", strerror(errno));
 
     return false;
   }
+
+  if (cmd.uid == 0 || cmd.uid == (uint32_t)-1) return false;
 
   /* INFO: KernelSU's IOCTL command already returns the app_id. */
   return APP_ID(uid) == cmd.uid;

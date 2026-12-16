@@ -56,7 +56,7 @@ void magisk_get_existence(struct root_impl_state *state) {
 
 bool magisk_uid_granted_root(uid_t uid) {
   char sqlite_cmd[256];
-  snprintf(sqlite_cmd, sizeof(sqlite_cmd), "select 1 from policies where uid=%d and policy=2 limit 1", uid);
+  snprintf(sqlite_cmd, sizeof(sqlite_cmd), "select 1 from policies where uid=%u and policy=2 limit 1", (unsigned int)uid);
 
   const char *const argv[] = { "magisk", "--sqlite", sqlite_cmd, NULL };
 
@@ -67,31 +67,38 @@ bool magisk_uid_granted_root(uid_t uid) {
     return false;
   }
 
-  return result[0] != '\0';
+  return strcmp(result, "1=1") == 0;
 }
 
 bool magisk_uid_should_umount(const char *const process) {
-  /* INFO: PROCESS_NAME_MAX_LEN already has a +1 for NULL */
-  char sqlite_cmd[59 + PROCESS_NAME_MAX_LEN];
-  /* INFO: Find if process string starts with any data in "process" column */
-  snprintf(sqlite_cmd, sizeof(sqlite_cmd), "SELECT 1 FROM denylist WHERE \"%s\" LIKE process || '%%' LIMIT 1", process);
+  char escaped[2 * PROCESS_NAME_MAX_LEN];
+  size_t w = 0;
+  for (size_t r = 0; process[r] != '\0' && w + 2 < sizeof(escaped); r++) {
+    if (process[r] == '\'') escaped[w++] = '\'';
+    escaped[w++] = process[r];
+  }
+  escaped[w] = '\0';
+
+  char sqlite_cmd[128 + sizeof(escaped)];
+  /* INFO: Match process against non-empty denylist entries on exact or ':' process boundary */
+  snprintf(sqlite_cmd, sizeof(sqlite_cmd), "SELECT 1 FROM denylist WHERE length(process) > 0 AND substr('%s' || ':', 1, length(process) + 1) = process || ':' LIMIT 1", escaped);
 
   const char *const argv[] = { "magisk", "--sqlite", sqlite_cmd, NULL };
 
-  char result[sizeof("1=1")];
+  char result[16];
   if (!exec_command(result, sizeof(result), (const char *)path_to_magisk, argv)) {
     LOGE("Failed to execute magisk binary: %s", strerror(errno));
 
     return false;
   }
 
-  return result[0] != '\0';
+  return strcmp(result, "1=1") == 0;
 }
 
 bool magisk_uid_is_manager(uid_t uid) {
-  const char *const argv[] = { "magisk", "--sqlite", "select value from strings where key=\"requester\" limit 1", NULL };
+  const char *const argv[] = { "magisk", "--sqlite", "select value from strings where key='requester' limit 1", NULL };
 
-  char output[128];
+  char output[NAME_MAX + 16];
   if (!exec_command(output, sizeof(output), (const char *)path_to_magisk, argv)) {
     LOGE("Failed to execute magisk binary: %s", strerror(errno));
 
@@ -99,7 +106,7 @@ bool magisk_uid_is_manager(uid_t uid) {
   }
 
   char pkg[NAME_MAX + 1] = "com.topjohnwu.magisk";
-  if (output[0] != '\0')
+  if (strncmp(output, "value=", strlen("value=")) == 0 && output[strlen("value=")] != '\0')
     snprintf(pkg, sizeof(pkg), "%s", output + strlen("value="));
 
   uid_t manager_uid = uid_from_pkg(pkg);

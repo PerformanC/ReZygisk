@@ -45,6 +45,12 @@ void apatch_get_existence(struct root_impl_state *state) {
     return;
   }
 
+  if (strncmp(apatch_version, "apd ", strlen("apd ")) != 0) {
+    state->state = Abnormal;
+
+    return;
+  }
+
   int version = atoi(apatch_version + strlen("apd "));
 
   if (version == 0) state->state = Abnormal;
@@ -186,9 +192,10 @@ bool apatch_uid_should_umount(uid_t uid, const char *const process) {
 
     for (size_t i = 0; i < config.size; i++) {
       size_t config_process_length = strlen(config.configs[i].process);
-      size_t smallest_process_length = targeted_process_length < config_process_length ? targeted_process_length : config_process_length;
+      if (config_process_length == 0 || targeted_process_length < config_process_length) continue;
 
-      if (strncmp(config.configs[i].process, process, smallest_process_length) != 0) continue;
+      if (strncmp(process, config.configs[i].process, config_process_length) != 0) continue;
+      if (process[config_process_length] != '\0' && process[config_process_length] != ':') continue;
 
       /* INFO: This allow us to copy the information to avoid use-after-free */
       bool umount_needed = config.configs[i].umount_needed;
