@@ -1,5 +1,5 @@
 TMPDIR_FOR_VERIFY="$TMPDIR/.vunzip"
-mkdir "$TMPDIR_FOR_VERIFY"
+mkdir -p "$TMPDIR_FOR_VERIFY"
 
 abort_verify() {
   ui_print "*********************************************************"
@@ -16,11 +16,11 @@ extract() {
   junk_paths=$4
   [ -z "$junk_paths" ] && junk_paths=false
   opts="-o"
-  [ $junk_paths = true ] && opts="-oj"
+  [ "$junk_paths" = true ] && opts="-oj"
 
   file_path=""
   hash_path=""
-  if [ $junk_paths = true ]; then
+  if [ "$junk_paths" = true ]; then
     file_path="$dir/$(basename "$file")"
     hash_path="$TMPDIR_FOR_VERIFY/$(basename "$file").sha256"
   else
@@ -34,7 +34,7 @@ extract() {
   unzip $opts "$zip" "$file.sha256" -d "$TMPDIR_FOR_VERIFY" >&2
   [ -f "$hash_path" ] || abort_verify "$file.sha256 not exists"
 
-  (echo "$(cat "$hash_path")  $file_path" | sha256sum -c -s -) || abort_verify "Failed to verify $file"
+  (printf '%s  %s\n' "$(cat "$hash_path")" "$file_path" | sha256sum -c -s -) || abort_verify "Failed to verify $file"
   ui_print "- Verified $file" >&1
 }
 
@@ -44,7 +44,7 @@ hash_path="$file_path.sha256"
 unzip -o "$ZIPFILE" "META-INF/com/google/android/*" -d "$TMPDIR_FOR_VERIFY" >&2
 [ -f "$file_path" ] || abort_verify "$file not exists"
 if [ -f "$hash_path" ]; then
-  (echo "$(cat "$hash_path")  $file_path" | sha256sum -c -s -) || abort_verify "Failed to verify $file"
+  (printf '%s  %s\n' "$(cat "$hash_path")" "$file_path" | sha256sum -c -s -) || abort_verify "Failed to verify $file"
   ui_print "- Verified $file" >&1
 else
   ui_print "- Download from Magisk app"

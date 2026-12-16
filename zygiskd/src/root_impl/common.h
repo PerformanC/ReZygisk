@@ -27,7 +27,7 @@ struct root_impl {
 
 #define LONGEST_ROOT_IMPL_NAME sizeof("KernelSU Next")
 
-void root_impls_setup(void);
+void root_impls_setup(bool configure_umount);
 
 void get_impl(struct root_impl *uimpl);
 

@@ -18,6 +18,7 @@
 #include <sys/stat.h>
 
 #include "elf_util.h"
+#include "socket_utils.h"
 
 #include "utils.h"
 
@@ -222,14 +223,20 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
       long remain = (args_size - 6L) * sizeof(long);
       align_stack(regs, remain);
 
-      if (write_proc(pid, (uintptr_t) regs->REG_SP, &args[6], remain) != remain)
+      if (write_proc(pid, (uintptr_t) regs->REG_SP, &args[6], remain) != remain) {
         LOGE("failed to push arguments");
+
+        return 0;
+      }
     }
 
     regs->REG_SP -= sizeof(long);
 
-    if (write_proc(pid, (uintptr_t) regs->REG_SP, &return_addr, sizeof(return_addr)) != sizeof(return_addr))
+    if (write_proc(pid, (uintptr_t) regs->REG_SP, &return_addr, sizeof(return_addr)) != sizeof(return_addr)) {
       LOGE("failed to write return addr");
+
+      return 0;
+    }
 
     regs->REG_IP = func_addr;
   #elif defined(__i386__)
@@ -237,14 +244,20 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
       long remain = (args_size) * sizeof(long);
       align_stack(regs, remain);
 
-      if (write_proc(pid, (uintptr_t) regs->REG_SP, args, remain) != remain)
+      if (write_proc(pid, (uintptr_t) regs->REG_SP, args, remain) != remain) {
         LOGE("failed to push arguments");
+
+        return 0;
+      }
     }
 
     regs->REG_SP -= sizeof(long);
 
-    if (write_proc(pid, (uintptr_t) regs->REG_SP, &return_addr, sizeof(return_addr)) != sizeof(return_addr))
+    if (write_proc(pid, (uintptr_t) regs->REG_SP, &return_addr, sizeof(return_addr)) != sizeof(return_addr)) {
       LOGE("failed to write return addr");
+
+      return 0;
+    }
 
     regs->REG_IP = func_addr;
   #elif defined(__aarch64__)
@@ -256,7 +269,11 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
       long remain = (args_size - 8) * sizeof(long);
       align_stack(regs, remain);
 
-      write_proc(pid, (uintptr_t)regs->REG_SP, &args[8], remain);
+      if (write_proc(pid, (uintptr_t)regs->REG_SP, &args[8], remain) != remain) {
+        LOGE("failed to push arguments");
+
+        return 0;
+      }
     }
 
     regs->regs[30] = return_addr;
@@ -270,7 +287,11 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
       long remain = (args_size - 4) * sizeof(long);
       align_stack(regs, remain);
 
-      write_proc(pid, (uintptr_t)regs->REG_SP, &args[4], remain);
+      if (write_proc(pid, (uintptr_t)regs->REG_SP, &args[4], remain) != remain) {
+        LOGE("failed to push arguments");
+
+        return 0;
+      }
     }
 
     regs->uregs[14] = return_addr;
@@ -292,7 +313,11 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
     return 0;
   }
 
-  ptrace(PTRACE_CONT, pid, 0, 0);
+  if (ptrace(PTRACE_CONT, pid, 0, 0) == -1) {
+    PLOGE("failed to continue in remote_call");
+
+    return 0;
+  }
 
   int status;
   wait_for_trace(pid, &status, __WALL);
@@ -302,7 +327,7 @@ uintptr_t remote_call(int pid, struct user_regs_struct *regs, uintptr_t func_add
     return 0;
   }
 
-  if (WSTOPSIG(status) == SIGSEGV) {
+  if (WIFSTOPPED(status) && WSTOPSIG(status) == SIGSEGV) {
     if ((uintptr_t)regs->REG_IP != return_addr) {
       LOGE("wrong return addr %p", (void *) regs->REG_IP);
 
@@ -326,11 +351,18 @@ int fork_dont_care() {
   if (pid < 0) PLOGE("fork 1");
   else if (pid == 0) {
     pid = fork();
-    if (pid < 0) PLOGE("fork 2");
-    else if (pid > 0) exit(0);
+    if (pid < 0) {
+      PLOGE("fork 2");
+      _exit(1);
+    } else if (pid > 0) {
+      _exit(0);
+    }
   } else {
-    int status;
-    waitpid(pid, &status, __WALL);
+    int status = 0;
+    if (TEMP_FAILURE_RETRY(waitpid(pid, &status, __WALL)) == -1 ||
+        !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+      return -1;
+    }
   }
 
   return pid;
@@ -405,7 +437,12 @@ uintptr_t find_syscall_gadget(int pid, struct maps_info *remote_map) {
           return m->start + j + 1;
         }
       #else
-        for (size_t j = 0; j + insn_size <= region_size; j += insn_size) {
+        #if defined(__x86_64__) || defined(__i386__)
+          const size_t step = 1;
+        #else
+          const size_t step = insn_size;
+        #endif
+        for (size_t j = 0; j + insn_size <= region_size; j += step) {
           if (memcmp(buf + j, &svc_insn, insn_size) != 0) continue;
 
           uintptr_t addr = m->start + j + insn_bias;
@@ -481,7 +518,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
   }
 
   ElfW(Ehdr) eh;
-  if (pread(fd, &eh, sizeof(eh), 0) != (ssize_t)sizeof(eh)) {
+  if (read_loop_offset(fd, &eh, sizeof(eh), 0) != (ssize_t)sizeof(eh)) {
     LOGE("Failed to read ELF header");
 
     close(fd);
@@ -489,7 +526,8 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
     return false;
   }
 
-  if (memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 || eh.e_ident[EI_CLASS] != EXPECTED_ELFCLASS || eh.e_phnum == 0) {
+  if (memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0 || eh.e_ident[EI_CLASS] != EXPECTED_ELFCLASS ||
+      eh.e_phnum == 0 || eh.e_phentsize != sizeof(ElfW(Phdr))) {
     LOGE("Invalid ELF header in %s", elf_path);
 
     close(fd);
@@ -506,7 +544,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
     return false;
   }
 
-  if (pread(fd, phdr, sizeof(ElfW(Phdr)) * eh.e_phnum, eh.e_phoff) != (ssize_t)(sizeof(ElfW(Phdr)) * eh.e_phnum)) {
+  if (read_loop_offset(fd, phdr, sizeof(ElfW(Phdr)) * eh.e_phnum, eh.e_phoff) != (ssize_t)(sizeof(ElfW(Phdr)) * eh.e_phnum)) {
     LOGE("Failed to read program headers");
 
     free(phdr);
@@ -560,7 +598,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
     return false;
   }
 
-  if (pread(fd, dyn, dyn_count * sizeof(ElfW(Dyn)), dyn_off) != (ssize_t)(dyn_count * sizeof(ElfW(Dyn)))) {
+  if (read_loop_offset(fd, dyn, dyn_count * sizeof(ElfW(Dyn)), dyn_off) != (ssize_t)(dyn_count * sizeof(ElfW(Dyn)))) {
     LOGE("Failed to read dynamic section in %s", elf_path);
 
     free(dyn);
@@ -574,6 +612,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
   ElfW(Addr) jmprel = 0, symtab = 0, strtab = 0;
   ElfW(Word) pltrelsz = 0, pltrel = 0;
   for (size_t i = 0; i < dyn_count; i++) {
+    if (dyn[i].d_tag == DT_NULL) break;
     switch (dyn[i].d_tag) {
       case DT_JMPREL: jmprel = dyn[i].d_un.d_ptr; break;
       case DT_PLTRELSZ: pltrelsz = dyn[i].d_un.d_val; break;
@@ -619,7 +658,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
 
     if (pltrel == DT_REL) {
       ElfW(Rel) rel;
-      if (pread(fd, &rel, sizeof(rel), rel_off + (off_t)(i * sizeof(rel))) != (ssize_t)sizeof(rel)) {
+      if (read_loop_offset(fd, &rel, sizeof(rel), rel_off + (off_t)(i * sizeof(rel))) != (ssize_t)sizeof(rel)) {
         LOGE("Failed to read relocation entry at index %zu in %s", i, elf_path);
 
         break;
@@ -630,7 +669,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
       sym_index = ELFW_R_SYM(rel.r_info);
     } else {
       ElfW(Rela) rela;
-      if (pread(fd, &rela, sizeof(rela), rel_off + (off_t)(i * sizeof(rela))) != (ssize_t)sizeof(rela)) {
+      if (read_loop_offset(fd, &rela, sizeof(rela), rel_off + (off_t)(i * sizeof(rela))) != (ssize_t)sizeof(rela)) {
         LOGE("Failed to read relocation entry at index %zu in %s", i, elf_path);
 
         break;
@@ -644,7 +683,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
     if (r_info_type != TARGET_JUMP_SLOT) continue;
 
     ElfW(Sym) sym;
-    if (pread(fd, &sym, sizeof(sym), sym_off + (off_t)(sym_index * sizeof(sym))) != (ssize_t)sizeof(sym)) {
+    if (read_loop_offset(fd, &sym, sizeof(sym), sym_off + (off_t)(sym_index * sizeof(sym))) != (ssize_t)sizeof(sym)) {
       LOGE("Failed to read symbol at index %zu in %s", (size_t)sym_index, elf_path);
 
       break;
@@ -653,7 +692,7 @@ bool find_jump_slot_got_offset(const char *elf_path, const char *symbol, uintptr
     if (sym.st_name == 0) continue;
 
     char name[128] = { 0 };
-    if (pread(fd, name, sizeof(name) - 1, str_off + (off_t)sym.st_name) <= 0) {
+    if (read_loop_offset(fd, name, sizeof(name) - 1, str_off + (off_t)sym.st_name) <= 0) {
       LOGE("Failed to read symbol name at index %zu in %s", (size_t)sym_index, elf_path);
 
       break;
@@ -688,6 +727,7 @@ bool wait_linker_ready(int pid, uintptr_t *out_libc_init_resolved, uintptr_t *ou
     return false;
   }
 
+  *out_libc_init_got_slot = 0;
   for (size_t i = 0; i < remote_map->length; i++) {
     const struct map_entry *m = &remote_map->maps[i];
     if (!m->path || m->offset != 0 || !strstr(m->path, "app_process")) continue;
@@ -696,15 +736,20 @@ bool wait_linker_ready(int pid, uintptr_t *out_libc_init_resolved, uintptr_t *ou
     if (!find_jump_slot_got_offset(m->path, "__libc_init", &bias, &got_off)) {
       LOGD("Failed to find __libc_init in JMPREL of '%s'", m->path);
 
-      free_maps(remote_map);
-
-      return false;
+      continue;
     }
 
     *out_libc_init_got_slot = ((uintptr_t)m->start - bias) + got_off;
+    break;
   }
 
   free_maps(remote_map);
+
+  if (*out_libc_init_got_slot == 0) {
+    LOGE("Failed to locate __libc_init GOT slot for pid %d", pid);
+
+    return false;
+  }
 
   uintptr_t initial_value = 0;
   if (read_proc(pid, *out_libc_init_got_slot, &initial_value, sizeof(initial_value)) != sizeof(initial_value)) {
@@ -763,21 +808,40 @@ bool ptrace_poke_uintptr(pid_t pid, uintptr_t addr, uintptr_t value) {
     return true;
   }
 
-  /* Handle unaligned fallback if address is not word-aligned */
-  uintptr_t shift = (addr & word_mask) * 8;
+  /* Handle unaligned fallback spanning two words */
+  uintptr_t byte_off = addr & word_mask;
+  uintptr_t shift = byte_off * 8;
+  uintptr_t upper_shift = (word_size - byte_off) * 8;
+
   errno = 0;
-  unsigned long data = (unsigned long)ptrace(PTRACE_PEEKDATA, pid, (void *)aligned, 0);
+  unsigned long lo = (unsigned long)ptrace(PTRACE_PEEKDATA, pid, (void *)aligned, 0);
   if (errno != 0) {
     PLOGE("ptrace peekdata at 0x%" PRIxPTR, addr);
 
     return false;
   }
 
-  unsigned long mask = ~(((unsigned long)~0ULL >> ((sizeof(unsigned long) - sizeof(uintptr_t)) * 8)) << shift);
-  unsigned long patched = (data & mask) | ((unsigned long)value << shift);
+  errno = 0;
+  unsigned long hi = (unsigned long)ptrace(PTRACE_PEEKDATA, pid, (void *)(aligned + word_size), 0);
+  if (errno != 0) {
+    PLOGE("ptrace peekdata at 0x%" PRIxPTR, aligned + word_size);
 
-  if (ptrace(PTRACE_POKEDATA, pid, (void *)aligned, (void *)patched) == -1) {
+    return false;
+  }
+
+  unsigned long lo_mask = (1UL << shift) - 1UL;
+  unsigned long patched_lo = (lo & lo_mask) | ((unsigned long)value << shift);
+  unsigned long hi_mask = ~((1UL << shift) - 1UL);
+  unsigned long patched_hi = (hi & hi_mask) | ((unsigned long)value >> upper_shift);
+
+  if (ptrace(PTRACE_POKEDATA, pid, (void *)aligned, (void *)patched_lo) == -1) {
     PLOGE("ptrace pokedata at 0x%" PRIxPTR, addr);
+
+    return false;
+  }
+
+  if (ptrace(PTRACE_POKEDATA, pid, (void *)(aligned + word_size), (void *)patched_hi) == -1) {
+    PLOGE("ptrace pokedata at 0x%" PRIxPTR, aligned + word_size);
 
     return false;
   }
@@ -790,7 +854,8 @@ bool ptrace_poke_uintptr(pid_t pid, uintptr_t addr, uintptr_t value) {
 #endif
 
 bool wait_for_ptrace_syscall_stop(int pid, int *status) {
-  int step_retries = 0;
+  int stop_retries = 0;
+  int sig_retries = 0;
   while (1) {
     pid_t waited = waitpid(pid, status, __WALL);
     if (waited == -1) {
@@ -816,7 +881,7 @@ bool wait_for_ptrace_syscall_stop(int pid, int *status) {
     bool is_syscall_stop = stop_event == 0 && (stop_sig == SIGTRAP || stop_sig == (SIGTRAP | 0x80));
 
     if ((stop_sig == SIGSTOP || stop_sig == SIGTRAP) && stop_event == PTRACE_EVENT_STOP) {
-      if (step_retries++ >= 4) {
+      if (stop_retries++ >= 4) {
         char status_str[64];
         parse_status(*status, status_str, sizeof(status_str));
         LOGE("Remote syscall stuck in ptrace-stop: %s", status_str);
@@ -824,7 +889,7 @@ bool wait_for_ptrace_syscall_stop(int pid, int *status) {
         return false;
       }
 
-      LOGV("Remote syscall got pending ptrace-stop, retrying (retry %d)", step_retries);
+      LOGV("Remote syscall got pending ptrace-stop, retrying (retry %d)", stop_retries);
 
       if (ptrace(PTRACE_SYSCALL, pid, 0, 0) == -1) {
         PLOGE("PTRACE_SYSCALL retry");
@@ -836,6 +901,26 @@ bool wait_for_ptrace_syscall_stop(int pid, int *status) {
     }
 
     if (is_syscall_stop) return true;
+
+    if (stop_event == PTRACE_EVENT_SECCOMP) {
+      if (ptrace(PTRACE_SYSCALL, pid, 0, 0) == -1) {
+        PLOGE("PTRACE_SYSCALL after seccomp");
+        return false;
+      }
+      continue;
+    }
+
+    if (stop_event == 0 && stop_sig != SIGSEGV && stop_sig != SIGBUS &&
+        stop_sig != SIGILL && stop_sig != SIGABRT && stop_sig != SIGFPE) {
+      if (sig_retries++ < 16) {
+        int fwd = (stop_sig == SIGSTOP || stop_sig == SIGTSTP || stop_sig == SIGTTIN || stop_sig == SIGTTOU) ? 0 : stop_sig;
+        if (ptrace(PTRACE_SYSCALL, pid, 0, fwd) == -1) {
+          PLOGE("PTRACE_SYSCALL forward signal");
+          return false;
+        }
+        continue;
+      }
+    }
 
     char status_str[64];
     parse_status(*status, status_str, sizeof(status_str));

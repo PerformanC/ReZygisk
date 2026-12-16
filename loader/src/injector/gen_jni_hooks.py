@@ -66,8 +66,8 @@ class JNIHook(Method):
         return ''
 
     def func_ptr_type(self):
-        # Generate function pointer typedef name
-        return f'{self.base_name()}_fn'
+        # Generate exact per-method non-variadic function pointer typedef name
+        return f'{self.name}_fn'
 
     def orig_method(self):
         return f'(({self.func_ptr_type()}){self.base_name()}_orig)'
@@ -272,13 +272,8 @@ def gen_jni_def(clz, methods):
 
     decl = ''
 
-    # Generate function pointer typedef for original function
-    func_ptr_type = f'{methods[0].base_name()}_fn'
-    # Use the first method's signature as the base (they differ only in args count)
-    first_m = methods[0]
-    decl += ind(0) + f'typedef {first_m.ret.type.cpp} (*{func_ptr_type})(JNIEnv *, jclass, ...);'
-
     for m in methods:
+        decl += ind(0) + f'typedef {m.ret.type.cpp} (*{m.name}_fn)(JNIEnv *, jclass, {m.cpp()});'
         decl += ind(0) + f'__attribute__((no_stack_protector)) static {m.ret.type.cpp} {m.name}(JNIEnv *env, jclass clazz, {m.cpp()}) {{'
         decl += m.body()
         if m.ret.value:
@@ -320,43 +315,35 @@ with open('jni_hooks.h', 'w') as f:
 static void do_hook_zygote(JNIEnv *env) {
   const char *clz = "com/android/internal/os/Zygote";
 
-  JNINativeMethod hooks[3];
-  int hooks_count = 0;
-
   int fork_specialize_methods_count = sizeof(nativeForkAndSpecialize_methods) / sizeof(nativeForkAndSpecialize_methods[0]);
-  hook_jni_methods(env, clz, nativeForkAndSpecialize_methods, fork_specialize_methods_count);
+  hook_jni_methods_internal(env, clz, nativeForkAndSpecialize_methods, fork_specialize_methods_count, true);
   for (int i = 0; i < fork_specialize_methods_count; i++) {
     if (!nativeForkAndSpecialize_methods[i].fnPtr) continue;
 
     nativeForkAndSpecialize_orig = nativeForkAndSpecialize_methods[i].fnPtr;
-    hooks[hooks_count++] = nativeForkAndSpecialize_methods[i];
 
     break;
   }
 
   int specialize_methods_count = sizeof(nativeSpecializeAppProcess_methods) / sizeof(nativeSpecializeAppProcess_methods[0]);
-  hook_jni_methods(env, clz, nativeSpecializeAppProcess_methods, specialize_methods_count);
+  hook_jni_methods_internal(env, clz, nativeSpecializeAppProcess_methods, specialize_methods_count, true);
   for (int i = 0; i < specialize_methods_count; i++) {
     if (!nativeSpecializeAppProcess_methods[i].fnPtr) continue;
 
     nativeSpecializeAppProcess_orig = nativeSpecializeAppProcess_methods[i].fnPtr;
-    hooks[hooks_count++] = nativeSpecializeAppProcess_methods[i];
 
     break;
   }
 
   int server_methods_count = sizeof(nativeForkSystemServer_methods) / sizeof(nativeForkSystemServer_methods[0]);
-  hook_jni_methods(env, clz, nativeForkSystemServer_methods, server_methods_count);
+  hook_jni_methods_internal(env, clz, nativeForkSystemServer_methods, server_methods_count, true);
   for (int i = 0; i < server_methods_count; i++) {
     if (!nativeForkSystemServer_methods[i].fnPtr) continue;
 
     nativeForkSystemServer_orig = nativeForkSystemServer_methods[i].fnPtr;
-    hooks[hooks_count++] = nativeForkSystemServer_methods[i];
 
     break;
   }
-
-  jni_hook_list_add(clz, hooks, hooks_count);
 }
 
 #endif /* JNI_HOOKS_H */

@@ -73,9 +73,9 @@ bool monitor_events_running = true;
 typedef void (*monitor_event_callback_t)();
 
 bool monitor_events_init() {
-  monitor_epoll_fd = epoll_create(1);
+  monitor_epoll_fd = epoll_create1(EPOLL_CLOEXEC);
   if (monitor_epoll_fd == -1) {
-    PLOGE("epoll_create");
+    PLOGE("epoll_create1");
 
     return false;
   }
@@ -116,7 +116,7 @@ void monitor_events_loop() {
 
     for (int i = 0; i < nfds; i++) {
       if (events[i].events & (EPOLLERR | EPOLLHUP)) {
-        LOGE("Failed event on fd %d: %s", ((struct epoll_event *)&events[i])->data.fd, strerror(errno));
+        LOGE("Failed event 0x%x on callback %p", events[i].events, events[i].data.ptr);
 
         monitor_events_running = false;
 
@@ -148,11 +148,22 @@ bool rezygiskd_listener_init() {
     .sun_path = { 0 }
   };
 
-  size_t sun_path_len = sprintf(addr.sun_path, "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  int sun_path_len = snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  if (sun_path_len < 0 || (size_t)sun_path_len >= sizeof(addr.sun_path)) {
+    LOGE("Monitor socket path too long");
 
-  socklen_t socklen = sizeof(sa_family_t) + sun_path_len;
+    close(monitor_sock_fd);
+    monitor_sock_fd = -1;
+
+    return false;
+  }
+
+  socklen_t socklen = sizeof(sa_family_t) + (socklen_t)sun_path_len;
   if (bind(monitor_sock_fd, (struct sockaddr *)&addr, socklen) == -1) {
     PLOGE("bind socket");
+
+    close(monitor_sock_fd);
+    monitor_sock_fd = -1;
 
     return false;
   }
@@ -182,7 +193,7 @@ void rezygiskd_listener_callback() {
 
       PLOGE("recv socket size");
 
-      continue;
+      break;
     }
 
     if ((size_t)dlen < sizeof(struct rzd_msg_header)) {
@@ -217,7 +228,7 @@ void rezygiskd_listener_callback() {
       PLOGE("recv socket");
       free(msg);
 
-      continue;
+      break;
     }
 
     if (nread != dlen) {
@@ -234,12 +245,17 @@ void rezygiskd_listener_callback() {
           LOGI("Continue tracing init");
 
           tracing_state = TRACING;
+          monitor_stop_reason = NULL;
         } else if (tracing_state == STOPPED) {
           LOGI("Start tracing init");
 
-          ptrace(PTRACE_SEIZE, 1, 0, PTRACE_O_TRACEFORK);
+          if (ptrace(PTRACE_SEIZE, 1, 0, PTRACE_O_TRACEFORK) == -1) {
+            PLOGE("failed to seize init");
+            break;
+          }
 
           tracing_state = TRACING;
+          monitor_stop_reason = NULL;
         }
 
         update_status(NULL);
@@ -323,10 +339,15 @@ void rezygiskd_listener_callback() {
           environment_information->modules = NULL;
         }
 
-        environment_information->modules_len = info->modules_count;
-        environment_information->modules = info->modules_count > 0 ? malloc(info->modules_count * sizeof(char *)) : NULL;
-        if (info->modules_count > 0 && environment_information->modules == NULL) {
-          PLOGE("malloc %s modules", daemon_name);
+        environment_information->modules_len = 0;
+
+        char *raw_modules = info->data;
+        char *end = (char *)msg + nread;
+        size_t payload_rem = (size_t)(end - raw_modules);
+        size_t modules_count = info->modules_count;
+
+        if (modules_count > payload_rem || modules_count > SIZE_MAX / sizeof(char *)) {
+          LOGE("Invalid %s modules count: %u", daemon_name, info->modules_count);
 
           free((void *)environment_information->root_impl);
           environment_information->root_impl = NULL;
@@ -334,8 +355,16 @@ void rezygiskd_listener_callback() {
           break;
         }
 
-        char *raw_modules = info->data;
-        char *end = (char *)msg + nread;
+        environment_information->modules = modules_count > 0 ? calloc(modules_count, sizeof(char *)) : NULL;
+        if (modules_count > 0 && environment_information->modules == NULL) {
+          PLOGE("malloc %s modules", daemon_name);
+
+          free((void *)environment_information->root_impl);
+          environment_information->root_impl = NULL;
+
+          break;
+        }
+        environment_information->modules_len = info->modules_count;
 
         /* INFO: Retrieve the list of n NULL-terminated strings, one after the other */
         size_t i;
@@ -346,7 +375,8 @@ void rezygiskd_listener_callback() {
             goto set_info_modules_cleanup;
           }
 
-          environment_information->modules[i] = strndup(raw_modules, (size_t)(end - raw_modules));
+          size_t rem = (size_t)(end - raw_modules);
+          environment_information->modules[i] = strndup(raw_modules, rem);
           if (environment_information->modules[i] == NULL) {
             PLOGE("malloc %s module name", daemon_name);
 
@@ -355,7 +385,8 @@ void rezygiskd_listener_callback() {
 
           LOGD("%s module %zu: %s", daemon_name, i, environment_information->modules[i]);
 
-          raw_modules += strlen(environment_information->modules[i]) + 1;
+          size_t mod_len = strlen(environment_information->modules[i]);
+          raw_modules += (mod_len < rem) ? (mod_len + 1) : rem;
         }
 
         update_status(NULL);
@@ -372,6 +403,7 @@ void rezygiskd_listener_callback() {
 
           free((void *)environment_information->modules);
           environment_information->modules = NULL;
+          environment_information->modules_len = 0;
 
           break;
       }
@@ -414,8 +446,14 @@ void rezygiskd_listener_callback() {
 }
 
 void rezygiskd_listener_stop() {
-  if (monitor_sock_fd >= 0) close(monitor_sock_fd);
-  monitor_sock_fd = -1;
+  if (monitor_sock_fd >= 0) {
+    close(monitor_sock_fd);
+    monitor_sock_fd = -1;
+
+    char sock_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    snprintf(sock_path, sizeof(sock_path), "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+    unlink(sock_path);
+  }
 }
 
 #define MAX_RETRY_COUNT 5
@@ -443,6 +481,9 @@ void rezygiskd_listener_stop() {
 CREATE_ZYGOTE_START_COUNTER(64)
 CREATE_ZYGOTE_START_COUNTER(32)
 
+static bool zygote64_started = false;
+static bool zygote32_started = false;
+
 static bool ensure_daemon_created(bool is_64bit) {
   struct rezygiskd_status *status = is_64bit ? &status64 : &status32;
   if (status->daemon_pid != -1) {
@@ -459,6 +500,11 @@ static bool ensure_daemon_created(bool is_64bit) {
   }
 
   if (pid == 0) {
+    sigset_t unmask;
+    sigemptyset(&unmask);
+    sigaddset(&unmask, SIGCHLD);
+    sigprocmask(SIG_UNBLOCK, &unmask, NULL);
+
     char daemon_name[PATH_MAX] = "./bin/zygiskd";
     strcat(daemon_name, is_64bit ? "64" : "32");
 
@@ -466,7 +512,7 @@ static bool ensure_daemon_created(bool is_64bit) {
 
     PLOGE("exec ReZygiskd%s failed", is_64bit ? "64" : "32");
 
-    exit(1);
+    _exit(1);
   }
 
   status->supported = true;
@@ -476,24 +522,25 @@ static bool ensure_daemon_created(bool is_64bit) {
   return true;
 }
 
-#define CHECK_DAEMON_EXIT(abi)                                    \
-  if (status##abi.supported && pid == status##abi.daemon_pid) {   \
-    char status_str[64];                                          \
-    parse_status(sigchld_status, status_str, sizeof(status_str)); \
-                                                                  \
-    LOGW("daemon" #abi " pid %d exited: %s", pid, status_str);    \
-    status##abi.daemon_running = false;                           \
-                                                                  \
-    if (!status##abi.daemon_error_info) {                         \
-      status##abi.daemon_error_info = strdup(status_str);         \
-      if (!status##abi.daemon_error_info) {                       \
-        LOGE("malloc daemon" #abi " error info failed");          \
-                                                                  \
-        return;                                                   \
-      }                                                           \
-    }                                                             \
-                                                                  \
-    continue;                                                     \
+#define CHECK_DAEMON_EXIT(abi)                                                                    \
+  if (status##abi.supported && status##abi.daemon_running && pid == status##abi.daemon_pid) {     \
+    if (WIFSTOPPED(sigchld_status)) continue;                                                     \
+    char status_str[64];                                                                          \
+    parse_status(sigchld_status, status_str, sizeof(status_str));                                 \
+                                                                                                  \
+    LOGW("daemon" #abi " pid %d exited: %s", pid, status_str);                                    \
+    status##abi.daemon_running = false;                                                           \
+                                                                                                  \
+    if (!status##abi.daemon_error_info) {                                                         \
+      status##abi.daemon_error_info = strdup(status_str);                                         \
+      if (!status##abi.daemon_error_info) {                                                       \
+        LOGE("malloc daemon" #abi " error info failed");                                          \
+      }                                                                                           \
+    }                                                                                             \
+                                                                                                  \
+    update_status(NULL);                                                                          \
+                                                                                                  \
+    continue;                                                                                     \
   }
 
 #define APP_PROCESS "/system/bin/app_process"
@@ -610,7 +657,7 @@ void sigchld_listener_callback() {
 
       PLOGE("read signalfd");
 
-      continue;
+      break;
     }
 
     if (s != sizeof(sigchld_fdsi)) {
@@ -628,8 +675,9 @@ void sigchld_listener_callback() {
     int pid;
     while ((pid = waitpid(-1, &sigchld_status, __WALL | WNOHANG)) != 0) {
       if (pid == -1) {
-        if (tracing_state == STOPPED && errno == ECHILD) break;
+        if (errno == ECHILD) break;
         PLOGE("waitpid");
+        break;
       }
 
       if (pid == 1) {
@@ -640,7 +688,12 @@ void sigchld_listener_callback() {
 
           LOGV("Forked %ld", child_pid);
         } else if (STOPPED_WITH(SIGTRAP, PTRACE_EVENT_STOP) && tracing_state == STOPPING) {
-          if (ptrace(PTRACE_DETACH, 1, 0, 0) == -1) PLOGE("failed to detach init");
+          if (ptrace(PTRACE_DETACH, 1, 0, 0) == -1 && errno != ESRCH) {
+            PLOGE("failed to detach init");
+            ptrace(PTRACE_CONT, 1, 0, 0);
+
+            continue;
+          }
 
           tracing_state = STOPPED;
 
@@ -681,6 +734,8 @@ void sigchld_listener_callback() {
       }
 
       if (state == 0) {
+        if (!WIFSTOPPED(sigchld_status)) continue;
+
         LOGV("New process %d attached", pid);
 
         for (size_t i = 0; i < sigchld_process_count; i++) {
@@ -694,6 +749,8 @@ void sigchld_listener_callback() {
         pid_t *new_sigchld_process = (pid_t *)realloc(sigchld_process, sizeof(pid_t) * (sigchld_process_count + 1));
         if (new_sigchld_process == NULL) {
           PLOGE("realloc sigchld_process");
+
+          ptrace(PTRACE_DETACH, pid, 0, 0);
 
           continue;
         }
@@ -713,6 +770,13 @@ void sigchld_listener_callback() {
           char program[PATH_MAX];
           if (get_program(pid, program, sizeof(program)) == -1) {
             LOGW("failed to get program %d", pid);
+            for (size_t i = 0; i < sigchld_process_count; i++) {
+              if (sigchld_process[i] == pid) {
+                sigchld_process[i] = 0;
+                break;
+              }
+            }
+            ptrace(PTRACE_DETACH, pid, 0, 0);
 
             continue;
           }
@@ -738,7 +802,11 @@ void sigchld_listener_callback() {
 
               kill(pid, SIGSTOP);
               ptrace(PTRACE_CONT, pid, 0, 0);
-              waitpid(pid, &sigchld_status, __WALL);
+              if (TEMP_FAILURE_RETRY(waitpid(pid, &sigchld_status, __WALL)) == -1) {
+                PLOGE("waitpid before tracer handoff");
+                sigchld_status = 0;
+                break;
+              }
 
               if (!STOPPED_WITH(SIGSTOP, 0)) {
                 LOGE("Failed to stop process %d", pid);
@@ -747,20 +815,38 @@ void sigchld_listener_callback() {
               }
 
               LOGD("Detaching %d", pid);
-              ptrace(PTRACE_DETACH, pid, 0, SIGSTOP);
+              if (ptrace(PTRACE_DETACH, pid, 0, SIGSTOP) == -1) {
+                PLOGE("PTRACE_DETACH before tracer handoff");
+                break;
+              }
 
               {
+                bool is_64 = (strcmp(program, APP_PROCESS_64) == 0);
+                bool should_restart = false;
+                if (is_64) {
+                  should_restart = zygote64_started;
+                  zygote64_started = true;
+                } else if (strcmp(program, APP_PROCESS_32) == 0 || is_tango) {
+                  should_restart = zygote32_started;
+                  zygote32_started = true;
+                }
+
                 sigchld_status = 0;
                 int p = fork_dont_care();
 
                 if (p == 0) {
-                  char pid_str[32];
-                  sprintf(pid_str, "%d", pid);
+                  sigset_t unmask;
+                  sigemptyset(&unmask);
+                  sigaddset(&unmask, SIGCHLD);
+                  sigprocmask(SIG_UNBLOCK, &unmask, NULL);
 
-                  LOGI("exec tracer command: %s trace %s --restart%s", tracer, pid_str, is_tango ? " --tango" : "");
+                  char pid_str[32];
+                  snprintf(pid_str, sizeof(pid_str), "%d", pid);
+
+                  LOGI("exec tracer command: %s trace %s%s%s", tracer, pid_str, should_restart ? " --restart" : "", is_tango ? " --tango" : "");
 
                   /* INFO: Only restart companions if it's not the first time */
-                  if ((strcmp(program, APP_PROCESS_64) == 0 && count_zygote64 > 1) || ((strcmp(program, APP_PROCESS_32) == 0 || is_tango) && count_zygote32 > 1)) {
+                  if (should_restart) {
                     if (is_tango) {
                       execl(tracer, basename(tracer), "trace", pid_str, "--restart", "--tango", NULL);
                     } else {
@@ -777,7 +863,7 @@ void sigchld_listener_callback() {
                   PLOGE("exec");
 
                   kill(pid, SIGKILL);
-                  exit(1);
+                  _exit(1);
                 } else if (p == -1) {
                   PLOGE("fork");
 
@@ -825,20 +911,20 @@ static char post_section[1024];
 
 #define WRITE_STATUS_ABI(suffix)                                                     \
   if (status ## suffix.supported) {                                                  \
-    strcat(status_text, ", ReZygisk " # suffix "-bit: ");                            \
+    strlcat(status_text, ", ReZygisk " # suffix "-bit: ", sizeof(status_text));      \
                                                                                      \
-    if (tracing_state != TRACING) strcat(status_text, "❌");                         \
+    if (tracing_state != TRACING) strlcat(status_text, "❌", sizeof(status_text));   \
     else if (status ## suffix.zygote_injected && status ## suffix.daemon_running)    \
-      strcat(status_text, "✅");                                                     \
-    else strcat(status_text, "⚠️");                                                  \
+      strlcat(status_text, "✅", sizeof(status_text));                               \
+    else strlcat(status_text, "⚠️", sizeof(status_text));                            \
                                                                                      \
     if (!status ## suffix.daemon_running) {                                          \
       if (status ## suffix.daemon_error_info) {                                      \
-        strcat(status_text, "(ReZygiskd: ");                                         \
-        strcat(status_text, status ## suffix.daemon_error_info);                     \
-        strcat(status_text, ")");                                                    \
+        strlcat(status_text, "(ReZygiskd: ", sizeof(status_text));                   \
+        strlcat(status_text, status ## suffix.daemon_error_info, sizeof(status_text)); \
+        strlcat(status_text, ")", sizeof(status_text));                              \
       } else {                                                                       \
-        strcat(status_text, "(ReZygiskd: not running)");                             \
+        strlcat(status_text, "(ReZygiskd: not running)", sizeof(status_text));       \
       }                                                                              \
     }                                                                                \
   }
@@ -861,18 +947,18 @@ static bool update_status(const char *message) {
   char status_text[256] = "Monitor: ";
   switch (tracing_state) {
     case TRACING: {
-      strcat(status_text, "✅");
+      strlcat(status_text, "✅", sizeof(status_text));
 
       break;
     }
     case STOPPING: [[fallthrough]];
     case STOPPED: {
-      strcat(status_text, "⛔");
+      strlcat(status_text, "⛔", sizeof(status_text));
 
       break;
     }
     case EXITING: {
-      strcat(status_text, "❌");
+      strlcat(status_text, "❌", sizeof(status_text));
 
       break;
     }
@@ -897,7 +983,7 @@ static bool update_status(const char *message) {
 
     fprintf(json, "  \"monitor\": {\n");
     fprintf(json, "    \"state\": \"%d\"", tracing_state);
-    if (monitor_stop_reason) fprintf(json, ",\n    \"reason\": \"%s\",\n", monitor_stop_reason);
+    if (monitor_stop_reason) fprintf(json, ",\n    \"reason\": \"%s\"\n", monitor_stop_reason);
     else fprintf(json, "\n");
 
     if (status64.supported || status32.supported)
@@ -976,20 +1062,22 @@ static bool prepare_environment() {
     return false;
   }
 
+  pre_section[0] = '\0';
+  post_section[0] = '\0';
   bool after_description = false;
 
   char line[1024];
   while (fgets(line, sizeof(line), orig_prop) != NULL) {
-    if (strncmp(line, "description=", strlen("description=")) == 0) {
-      strcat(pre_section, "description=");
-      strcat(post_section, line + strlen("description="));
+    if (!after_description && strncmp(line, "description=", strlen("description=")) == 0) {
+      strlcat(pre_section, "description=", sizeof(pre_section));
+      strlcat(post_section, line + strlen("description="), sizeof(post_section));
       after_description = true;
 
       continue;
     }
 
-    if (after_description) strcat(post_section, line);
-    else strcat(pre_section, line);
+    if (after_description) strlcat(post_section, line, sizeof(post_section));
+    else strlcat(pre_section, line, sizeof(pre_section));
   }
 
   fclose(orig_prop);
@@ -1002,9 +1090,7 @@ void init_monitor() {
 
   if (!prepare_environment()) exit(1);
 
-  if (!claim_init_tracer()) exit(1);
-
-  monitor_events_init();
+  if (!monitor_events_init()) exit(1);
 
   if (!rezygiskd_listener_init()) {
     LOGE("failed to create socket");
@@ -1026,6 +1112,14 @@ void init_monitor() {
   }
 
   monitor_events_register_event(sigchld_listener_callback, sigchld_signal_fd, EPOLLIN | EPOLLET);
+
+  if (!claim_init_tracer()) {
+    sigchld_listener_stop();
+    rezygiskd_listener_stop();
+    close(monitor_epoll_fd);
+
+    exit(1);
+  }
 
   monitor_events_loop();
 
@@ -1067,9 +1161,13 @@ int send_control_command(enum rezygiskd_command cmd) {
     .sun_path = { 0 }
   };
 
-  size_t sun_path_len = snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  int sun_path_len = snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s", rezygiskd_get_path(), SOCKET_NAME);
+  if (sun_path_len < 0 || (size_t)sun_path_len >= sizeof(addr.sun_path)) {
+    close(sockfd);
+    return -1;
+  }
 
-  socklen_t socklen = sizeof(sa_family_t) + sun_path_len;
+  socklen_t socklen = sizeof(sa_family_t) + (socklen_t)sun_path_len;
 
   struct rzd_msg_header msg = {
     .cmd = cmd,

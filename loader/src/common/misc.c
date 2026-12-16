@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <sys/mman.h>
 #include <sys/sysmacros.h>
 #include <sys/utsname.h>
@@ -10,6 +11,8 @@
 #include "misc.h"
 
 int parse_int(const char *str) {
+  if (!str || !*str) return -1;
+
   int val = 0;
 
   char *c = (char *)str;
@@ -17,7 +20,11 @@ int parse_int(const char *str) {
     if (*c > '9' || *c < '0')
       return -1;
 
-    val = val * 10 + *c - '0';
+    int digit = *c - '0';
+    if (val > (INT_MAX - digit) / 10)
+      return -1;
+
+    val = val * 10 + digit;
     c++;
   }
 
@@ -32,8 +39,8 @@ struct kernel_version parse_kversion() {
     return (struct kernel_version) { 0 };
   }
 
-  struct kernel_version version;
-  if (sscanf(uts.release, "%hhu.%u.%u", &version.major, &version.minor, &version.patch) != 3) {
+  struct kernel_version version = { 0 };
+  if (sscanf(uts.release, "%hhu.%u.%u", &version.major, &version.minor, &version.patch) < 2) {
     LOGE("Failed to parse kernel version");
 
     return (struct kernel_version) { 0 };
@@ -69,7 +76,7 @@ struct maps_info *parse_maps(const char *pid) {
     return NULL;
   }
 
-  size_t infos_capacity = 2;
+  size_t infos_capacity = 256;
   info_array->maps = malloc(infos_capacity * sizeof(struct map_entry));
   if (!info_array->maps) {
     PLOGE("allocate memory for maps");
@@ -81,9 +88,15 @@ struct maps_info *parse_maps(const char *pid) {
   }
   info_array->length = 0;
 
-  char line[1024];
+  char line[4096];
   while (fgets(line, sizeof(line), fp) != NULL) {
-    line[strlen(line) - 1] = '\0';
+    size_t line_len = strlen(line);
+    if (line_len > 0 && line[line_len - 1] == '\n') {
+      line[line_len - 1] = '\0';
+    } else if (!feof(fp)) {
+      int ch;
+      while ((ch = fgetc(fp)) != '\n' && ch != EOF) {}
+    }
 
     uintptr_t start, end, offset;
     unsigned int dev_major, dev_minor;
@@ -156,6 +169,7 @@ struct maps_info *parse_maps(const char *pid) {
   if (info_array->length == 0) {
     LOGE("Failed to find any maps in %s", pid);
 
+    free(info_array->maps);
     free(info_array);
 
     return NULL;

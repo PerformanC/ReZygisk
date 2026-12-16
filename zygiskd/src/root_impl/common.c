@@ -14,14 +14,14 @@
 
 static struct root_impl impl;
 
-void root_impls_setup(void) {
-  struct root_impl_state state_ksu;
+void root_impls_setup(bool configure_umount) {
+  struct root_impl_state state_ksu = { .state = Inexistent };
   ksu_get_existence(&state_ksu);
 
-  struct root_impl_state state_apatch;
+  struct root_impl_state state_apatch = { .state = Inexistent };
   apatch_get_existence(&state_apatch);
 
-  struct root_impl_state state_magisk;
+  struct root_impl_state state_magisk = { .state = Inexistent };
   magisk_get_existence(&state_magisk);
 
   /* INFO: Check if it's only one supported, if not, it's multile and that's bad.
@@ -31,6 +31,7 @@ void root_impls_setup(void) {
   } else if (state_ksu.state == Supported) {
     impl.impl = KernelSU;
     impl.variant = state_ksu.variant;
+    if (configure_umount) ksu_disable_kernel_umount();
   } else if (state_apatch.state == Supported) {
     impl.impl = APatch;
   } else if (state_magisk.state == Supported) {
@@ -120,14 +121,17 @@ uid_t uid_from_pkg(const char *restrict pkg) {
     return 0;
   }
 
-  struct dirent *entry; struct stat st;
+  struct dirent *entry;
+  struct stat st = { 0 };
+  bool found = false;
   while ((entry = readdir(dir)) != NULL) {
     /* INFO: Skip "." and ".." */
     if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
         continue;
 
     char stat_path[PATH_MAX];
-    snprintf(stat_path, sizeof(stat_path), "/data/user_de/%s/%s", entry->d_name, pkg);
+    int path_len = snprintf(stat_path, sizeof(stat_path), "/data/user_de/%s/%s", entry->d_name, pkg);
+    if (path_len < 0 || (size_t)path_len >= sizeof(stat_path)) continue;
 
     if (stat(stat_path, &st) != 0) {
       if (errno != ENOENT) {
@@ -137,12 +141,13 @@ uid_t uid_from_pkg(const char *restrict pkg) {
       continue;
     }
 
+    found = true;
     break;
   }
 
   closedir(dir);
 
-  return APP_ID(st.st_uid);
+  return found ? APP_ID(st.st_uid) : 0;
 }
 
 bool uid_is_manager(uid_t uid) {
@@ -163,5 +168,5 @@ bool uid_is_manager(uid_t uid) {
 }
 
 void root_impl_cleanup(void) {
-  if (impl.impl == KernelSU) ksu_cleanup();
+  ksu_cleanup();
 }

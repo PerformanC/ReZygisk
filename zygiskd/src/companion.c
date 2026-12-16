@@ -55,8 +55,20 @@ void *entry_thread(void *arg) {
 
   struct stat st0 = { 0 };
   if (fstat(fd, &st0) == -1) {
-    LOGE(" - Failed to get initial client fd stats: %s", strerror(errno));
+    int saved_errno = errno;
+    LOGE(" - Failed to get initial client fd stats: %s", strerror(saved_errno));
 
+    if (saved_errno != EBADF) close(fd);
+    free(args);
+
+    return NULL;
+  }
+
+  ssize_t ack_ret = write_uint8_t(fd, 1);
+  if (ack_ret != (ssize_t)sizeof(uint8_t)) {
+    LOGE("Failed to send client_fd ack in ZygiskdCompanion: Expected %zu, got %zd", sizeof(uint8_t), ack_ret);
+
+    close(fd);
     free(args);
 
     return NULL;
@@ -69,8 +81,8 @@ void *entry_thread(void *arg) {
              if the module companion already closed the fd.
   */
   struct stat st1;
-  if (fstat(fd, &st1) != -1 && st0.st_ino == st1.st_ino) {
-    LOGI(" - Client fd changed after module entry");
+  if (fstat(fd, &st1) != -1 && st0.st_dev == st1.st_dev && st0.st_ino == st1.st_ino) {
+    LOGI(" - Closing client fd after module entry");
 
     close(fd);
   }
@@ -106,6 +118,9 @@ void companion_entry(int fd) {
   zygisk_companion_entry module_entry = load_module(library_fd);
   close(library_fd);
 
+  struct sigaction sa = { .sa_handler = SIG_IGN };
+  sigaction(SIGPIPE, &sa, NULL);
+
   if (module_entry == NULL) {
     LOGE(" - No companion module entry for module: %s", name);
 
@@ -119,9 +134,6 @@ void companion_entry(int fd) {
     ret = write_uint8_t(fd, 1);
     ASSURE_SIZE_WRITE("ZygiskdCompanion", "module_entry", ret, sizeof(uint8_t), goto cleanup);
   }
-
-  struct sigaction sa = { .sa_handler = SIG_IGN };
-  sigaction(SIGPIPE, &sa, NULL);
 
   while (1) {
     if (!check_unix_socket(fd, true)) {
@@ -141,9 +153,10 @@ void companion_entry(int fd) {
     if (args == NULL) {
       LOGE("Failed to allocate memory for thread args");
 
+      write_uint8_t(client_fd, 0);
       close(client_fd);
 
-      break;
+      continue;
     }
 
     args->fd = client_fd;
@@ -151,24 +164,15 @@ void companion_entry(int fd) {
 
     LOGI("New companion request.\n - Module name: %s\n - Client fd: %d\n", name, client_fd);
 
-    ret = write_uint8_t(client_fd, 1);
-    if (ret != sizeof(uint8_t)) {
-      LOGE("Failed to send client_fd in ZygiskdCompanion: Expected %zu, got %zd", sizeof(uint8_t), ret);
-
-      free(args);
-      close(client_fd);
-
-      break;
-    }
-
     pthread_t thread;
     if (pthread_create(&thread, NULL, entry_thread, (void *)args) != 0) {
       LOGE(" - Failed to create thread for companion module");
 
+      write_uint8_t(client_fd, 0);
       close(client_fd);
       free(args);
 
-      break;
+      continue;
     }
 
     pthread_detach(thread);
