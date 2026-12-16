@@ -158,6 +158,7 @@ struct rezygisk_module {
 
   dev_t dev;
   ino_t ino;
+  size_t daemon_id;
   void (*zygisk_module_entry)(void *, void *);
 
   bool unload;
