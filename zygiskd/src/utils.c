@@ -7,6 +7,7 @@
 #include <poll.h>
 #include <sys/mount.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
 #include <sys/un.h>
@@ -729,6 +730,35 @@ bool umount_root(struct root_impl impl) {
   free(targets_to_unmount);
 
   free_mounts(&mounts);
+
+  return true;
+}
+
+/* INFO: Slave of init's so unmounts don't propagate back, shared again as in stock. */
+bool keep_mns_clean(pid_t pid, struct root_impl impl) {
+  if (!switch_mount_namespace(pid)) return false;
+
+  if (mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) == -1 || mount(NULL, "/", NULL, MS_REC | MS_SHARED, NULL) == -1) {
+    LOGE("Failed to set mount propagation of %d: %s", pid, strerror(errno));
+
+    return false;
+  }
+
+  struct pollfd fds[2] = {
+    { .fd = open("/proc/self/mountinfo", O_RDONLY | O_CLOEXEC), .events = POLLPRI },
+    { .fd = (int)syscall(SYS_pidfd_open, pid, 0), .events = POLLIN }
+  };
+
+  if (fds[0].fd == -1 || fds[1].fd == -1) {
+    LOGE("Failed to watch mounts of %d, unmounting only once: %s", pid, strerror(errno));
+
+    return umount_root(impl);
+  }
+
+  /* INFO: Mounts made later by init still propagate here, so unmount until the process exits. */
+  do {
+    umount_root(impl);
+  } while ((poll(fds, 2, -1) != -1 || errno == EINTR) && fds[1].revents == 0);
 
   return true;
 }
