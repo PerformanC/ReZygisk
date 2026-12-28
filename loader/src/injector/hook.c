@@ -104,17 +104,13 @@ static void rz_init(struct zygisk_context *ctx, JNIEnv *env, void *args);
 static void rz_cleanup(struct zygisk_context *ctx);
 
 DCL_PRE_POST(run_modules);
-DCL_PRE_POST(fork);
 DCL_PRE_POST(app_specialize);
+static void rz_fork_post(struct zygisk_context *ctx);
 DCL_PRE_POST(nativeForkAndSpecialize);
 DCL_PRE_POST(nativeSpecializeAppProcess);
 DCL_PRE_POST(nativeForkSystemServer);
 
 #undef DCL_PRE_POST
-
-static inline bool is_zygote_child(struct zygisk_context *ctx) {
-  return ctx->pid <= 0;
-}
 
 struct plt_hook_entry {
   const char *lib_path;
@@ -202,19 +198,38 @@ static bool update_mnt_ns(enum mount_namespace_state mns_state, bool dry_run) {
   ret (*old_##func)(__VA_ARGS__);     \
   ret new_##func(__VA_ARGS__)
 
-/* INFO: ReZygisk already performs a fork in zygisk_context::fork_pre, because of that,
-           we avoid duplicate fork in nativeForkAndSpecialize and nativeForkSystemServer
-           by caching the pid in fork_pre function and only performing fork if the pid
-           is non-0, or in other words, if we (libzygisk.so) already forked.
+/* INFO: Let nativeForkAndSpecialize / nativeForkSystemServer invoke fork() at its
+           original point, and run pre-specialize hooks strictly inside the child
+           branch right after old_fork() returns 0.
 */
+static void rz_record_allowed_fds(struct zygisk_context *ctx);
+static void rz_sanitize_fds(struct zygisk_context *ctx);
 static void sync_art_pages(void);
 DCL_HOOK_FUNC(int, fork) {
-  if (g_ctx && g_ctx->pid >= 0) return g_ctx->pid;
+  struct zygisk_context *ctx = g_ctx;
+  bool intercept = (ctx && ctx->pid < 0 &&
+                    (FLAG_GET(ctx, APP_FORK_AND_SPECIALIZE) || FLAG_GET(ctx, SERVER_FORK_AND_SPECIALIZE)));
 
   /* INFO: Sync ART pages so the forked child doesn't inherit stale pages */
   sync_art_pages();
 
-  return old_fork();
+  int pid = old_fork();
+  if (!intercept) return pid;
+
+  /* Prevent re-entrancy if module preSpecialize triggers fork(). */
+  ctx->pid = pid;
+  if (pid != 0) return pid;
+
+  if (!FLAG_GET(ctx, SKIP_FD_SANITIZATION))
+    rz_record_allowed_fds(ctx);
+
+  if (FLAG_GET(ctx, APP_FORK_AND_SPECIALIZE))
+    rz_app_specialize_pre(ctx);
+  else if (FLAG_GET(ctx, SERVER_FORK_AND_SPECIALIZE))
+    rz_run_modules_pre(ctx);
+
+  rz_sanitize_fds(ctx);
+  return 0;
 }
 
 /* INFO: file_path is a std::string in the actual class. We represent it as opaque bytes. */
@@ -1054,26 +1069,10 @@ bool rezygisk_module_register(struct rezygisk_api *api, struct rezygisk_abi cons
   return true;
 }
 
-/* INFO: Signal mask helper */
-static int sigmask(int how, int signum) {
-  sigset_t set;
-  sigemptyset(&set);
-  sigaddset(&set, signum);
-
-  return sigprocmask(how, &set, NULL);
-}
-
 static bool load_modules_only(void);
 
-static void rz_fork_pre(struct zygisk_context *ctx) {
-  /* INFO: Do our own fork before loading any 3rd party code.
-              First block SIGCHLD, unblock after original fork is done.
-  */
-  sigmask(SIG_BLOCK, SIGCHLD);
-  ctx->pid = new_fork();
-  if (ctx->pid != 0 || FLAG_GET(ctx, SKIP_FD_SANITIZATION)) return;
-
-  /* INFO: Record all open fds */
+static void rz_record_allowed_fds(struct zygisk_context *ctx) {
+  /* INFO: Record all open fds inside the child right after native ForkCommon's fork() */
   DIR *dir = opendir("/proc/self/fd");
   if (!dir) {
     PLOGE("Failed to open /proc/self/fd");
@@ -1131,7 +1130,6 @@ static void rz_sanitize_fds(struct zygisk_context *ctx) {
           jint *arr = (*ctx->env)->GetIntArrayElements(ctx->env, fdsToIgnore, NULL);
           (*ctx->env)->SetIntArrayRegion(ctx->env, newArray, 0, len, arr);
           (*ctx->env)->ReleaseIntArrayElements(ctx->env, fdsToIgnore, arr, JNI_ABORT);
-          (*ctx->env)->DeleteLocalRef(ctx->env, fdsToIgnore);
         }
 
         (*ctx->env)->SetIntArrayRegion(ctx->env, newArray, len, (jsize)ctx->exempted_fds_count, ctx->exempted_fds);
@@ -1171,7 +1169,6 @@ static void rz_sanitize_fds(struct zygisk_context *ctx) {
 }
 
 static void rz_fork_post(struct zygisk_context *ctx __attribute__((unused))) {
-  sigmask(SIG_UNBLOCK, SIGCHLD);
   g_ctx = NULL;
 }
 
@@ -1409,6 +1406,7 @@ static void rz_app_specialize_post(struct zygisk_context *ctx) {
 }
 
 static void rz_nativeSpecializeAppProcess_pre(struct zygisk_context *ctx) {
+  ctx->pid = 0;
   ctx->process = (*ctx->env)->GetStringUTFChars(ctx->env, *ctx->args.app->nice_name, NULL);
   LOGV("pre specialize [%s]", ctx->process);
 
@@ -1424,13 +1422,6 @@ static void rz_nativeSpecializeAppProcess_post(struct zygisk_context *ctx) {
 static void rz_nativeForkSystemServer_pre(struct zygisk_context *ctx) {
   LOGV("pre forkSystemServer");
   FLAG_SET(ctx, SERVER_FORK_AND_SPECIALIZE);
-
-  rz_fork_pre(ctx);
-  if (!is_zygote_child(ctx)) return;
-
-  rz_run_modules_pre(ctx);
-
-  rz_sanitize_fds(ctx);
 }
 
 static void rz_nativeForkSystemServer_post(struct zygisk_context *ctx) {
@@ -1447,18 +1438,15 @@ static void rz_nativeForkAndSpecialize_pre(struct zygisk_context *ctx) {
   ctx->process = (*ctx->env)->GetStringUTFChars(ctx->env, *ctx->args.app->nice_name, NULL);
   LOGV("pre forkAndSpecialize [%s]", ctx->process);
   FLAG_SET(ctx, APP_FORK_AND_SPECIALIZE);
-
-  rz_fork_pre(ctx);
-  if (!is_zygote_child(ctx)) return;
-
-  rz_app_specialize_pre(ctx);
-  rz_sanitize_fds(ctx);
 }
 
 static void rz_nativeForkAndSpecialize_post(struct zygisk_context *ctx) {
   if (ctx->pid == 0) {
     LOGV("post forkAndSpecialize [%s]", ctx->process);
     rz_app_specialize_post(ctx);
+  } else if (ctx->process) {
+    (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->nice_name, ctx->process);
+    ctx->process = NULL;
   }
 
   rz_fork_post(ctx);
@@ -1478,7 +1466,7 @@ static void rz_init(struct zygisk_context *ctx, JNIEnv *env, void *args) {
 static void rz_cleanup(struct zygisk_context *ctx) {
   g_ctx = NULL;
 
-  if (!is_zygote_child(ctx)) return;
+  if (ctx->pid != 0) return;
 
   should_unmap_zygisk = true;
 
