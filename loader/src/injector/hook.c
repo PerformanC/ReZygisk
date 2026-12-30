@@ -1066,11 +1066,33 @@ static int sigmask(int how, int signum) {
 static bool load_modules_only(void);
 
 static void rz_fork_pre(struct zygisk_context *ctx) {
+  int (*android_fdsan_get_error_level)(void) = dlsym(RTLD_DEFAULT, "android_fdsan_get_error_level");
+  int fdsan_level = android_fdsan_get_error_level ? android_fdsan_get_error_level() : -1;
+
   /* INFO: Do our own fork before loading any 3rd party code.
               First block SIGCHLD, unblock after original fork is done.
   */
   sigmask(SIG_BLOCK, SIGCHLD);
   ctx->pid = new_fork();
+
+  /* INFO: In Android's bionic, fork() disables fdsan in the child process, since it could trip with the inherited
+             file descriptors.
+             
+           However, Zygote circumvents that by saving the error level before fork()ing, and sets back after
+             forked.
+             
+           To match that behavior, ReZygisk needs to do the same, since we "invalidate" Zygote fork() so we can fork()
+             ourselves, in our own time, which lead to, otherwise, all children having disabled fdsan.
+    
+     SOURCES:
+      - https://android.googlesource.com/platform/bionic/+/refs/tags/android-security-17.0.0_r4/libc/bionic/fork.cpp#63
+      - https://android.googlesource.com/platform/frameworks/base.git/+/refs/tags/android-security-17.0.0_r4/core/jni/com_android_internal_os_Zygote.cpp#2573
+  */
+  if (ctx->pid == 0) {
+    int (*android_fdsan_set_error_level)(int) = dlsym(RTLD_DEFAULT, "android_fdsan_set_error_level");
+    if (android_fdsan_set_error_level) android_fdsan_set_error_level(fdsan_level);
+  }
+
   if (ctx->pid != 0 || FLAG_GET(ctx, SKIP_FD_SANITIZATION)) return;
 
   /* INFO: Record all open fds */
