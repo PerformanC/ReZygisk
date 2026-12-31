@@ -1214,6 +1214,7 @@ static bool load_modules_only(void) {
     return false;
   }
 
+  size_t remote_idx = 0;
   for (size_t i = 0; i < ms.modules_count; i++) {
     const char *lib_path = ms.modules[i];
 
@@ -1225,7 +1226,7 @@ static bool load_modules_only(void) {
            Zygote library and the available modules in ReZygiskd. */
       /* TODO: Update the list of modules for ReZygisk monitor, so that it can update
                  for WebUI. That is simply cosmetic, though. */
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(remote_idx);
 
       continue;
     }
@@ -1236,7 +1237,7 @@ static bool load_modules_only(void) {
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(remote_idx);
 
       continue;
     }
@@ -1250,7 +1251,7 @@ static bool load_modules_only(void) {
 
       csoloader_unload(&zygisk_modules[zygisk_module_length].lib);
 
-      rezygiskd_remove_module(i);
+      rezygiskd_remove_module(remote_idx);
 
       continue;
     }
@@ -1263,6 +1264,7 @@ static bool load_modules_only(void) {
 
     zygisk_modules[zygisk_module_length].unload = false;
     zygisk_module_length++;
+    remote_idx++;
   }
 
   free_modules(&ms);
