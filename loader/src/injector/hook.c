@@ -113,7 +113,7 @@ DCL_PRE_POST(nativeForkSystemServer);
 #undef DCL_PRE_POST
 
 static inline bool is_zygote_child(struct zygisk_context *ctx) {
-  return ctx->pid <= 0;
+  return ctx->pid == 0;
 }
 
 struct plt_hook_entry {
@@ -1433,6 +1433,7 @@ static void rz_app_specialize_post(struct zygisk_context *ctx) {
 }
 
 static void rz_nativeSpecializeAppProcess_pre(struct zygisk_context *ctx) {
+  ctx->pid = 0;
   ctx->process = (*ctx->env)->GetStringUTFChars(ctx->env, *ctx->args.app->nice_name, NULL);
   LOGV("pre specialize [%s]", ctx->process);
 
@@ -1483,6 +1484,9 @@ static void rz_nativeForkAndSpecialize_post(struct zygisk_context *ctx) {
   if (ctx->pid == 0) {
     LOGV("post forkAndSpecialize [%s]", ctx->process);
     rz_app_specialize_post(ctx);
+  } else if (ctx->process) {
+    (*ctx->env)->ReleaseStringUTFChars(ctx->env, *ctx->args.app->nice_name, ctx->process);
+    ctx->process = NULL;
   }
 
   rz_fork_post(ctx);
