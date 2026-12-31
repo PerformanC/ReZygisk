@@ -820,9 +820,6 @@ void sigchld_listener_stop() {
   sigchld_process_count = 0;
 }
 
-/* INFO: These hold the whole module.prop, split around the description. They are
-           appended to with strlcat, so a module.prop bigger than them truncates
-           the status instead of overflowing. */
 static char pre_section[1024];
 static char post_section[1024];
 
@@ -833,7 +830,7 @@ static char post_section[1024];
     if (tracing_state != TRACING) strlcat(status_text, "❌", sizeof(status_text));     \
     else if (status ## suffix.zygote_injected && status ## suffix.daemon_running)      \
       strlcat(status_text, "✅", sizeof(status_text));                                 \
-    else strlcat(status_text, "⚠️", sizeof(status_text));                               \
+    else strlcat(status_text, "⚠️", sizeof(status_text));                              \
                                                                                        \
     if (!status ## suffix.daemon_running) {                                            \
       if (status ## suffix.daemon_error_info) {                                        \
