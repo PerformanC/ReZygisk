@@ -838,16 +838,7 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
 
   uintptr_t load_bias = remote_base - (uintptr_t)min_vaddr;
 
-  /* INFO: Track segments for later protection finalization */
-  struct {
-    uintptr_t addr;
-    size_t len;
-    int final_prot;
-  } segs[64];
-
-  size_t segs_count = 0;
-
-  /* INFO: Map non-writable PT_LOAD from file */
+  /* INFO: Map PT_LOAD segments directly with their final protection */
   for (int i = 0; i < eh.e_phnum; i++) {
     if (phdr[i].p_type != PT_LOAD) continue;
 
@@ -855,149 +846,98 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     uintptr_t seg_page = page_start(seg_start, page_size);
     uintptr_t seg_end = (uintptr_t)phdr[i].p_vaddr + (uintptr_t)phdr[i].p_memsz + load_bias;
     uintptr_t seg_page_end = page_end(seg_end, page_size);
-    size_t seg_page_len = (size_t)(seg_page_end - seg_page);
 
     bool is_writable = (phdr[i].p_flags & PF_W) != 0;
 
-    if (is_writable) {
-      off_t seg_offset = (off_t)phdr[i].p_offset;
-      off_t file_page_offset = (off_t)page_start((uintptr_t)seg_offset, page_size);
-      uintptr_t file_end = (uintptr_t)phdr[i].p_vaddr + (uintptr_t)phdr[i].p_filesz + load_bias;
-      uintptr_t file_page_end = page_end(file_end, page_size);
-
-      if (phdr[i].p_filesz > 0) {
-
-        size_t file_map_len = (size_t)(file_page_end - seg_page);
-        args[0] = (long)seg_page;
-        args[1] = (long)file_map_len;
-        args[2] = PROT_READ | PROT_WRITE;
-        args[3] = MAP_FIXED | MAP_PRIVATE;
-        args[4] = remote_fd;
-        args[5] = remote_mmap_offset_arg(file_page_offset, page_size);
-
-        uintptr_t seg_map = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
-        if (!seg_map || seg_map == (uintptr_t)MAP_FAILED) {
-          LOGE("remote mmap writable file-backed segment failed for phdr %d", i);
-
-
-          args[0] = remote_fd;
-
-          remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
-          free(phdr);
-          close(fd);
-
-          return false;
-        }
-
-        /* INFO: Zero-fill the tail of the last page (p_memsz - p_filesz within page). */
-        if (file_page_end > file_end) {
-          size_t tail_len = (size_t)(file_page_end - file_end);
-          char *zeros = (char *)calloc(1, tail_len);
-          if (!zeros || write_proc(pid, file_end, zeros, tail_len) != (ssize_t)tail_len) {
-            LOGE("Failed to zero tail for phdr %d", i);
-
-            if (zeros) free(zeros);
-            free(phdr);
-            close(fd);
-
-            return false;
-          }
-
-          free(zeros);
-        }
-      }
-
-      if (seg_page_end > file_page_end) {
-
-        args[0] = (long)file_page_end;
-        args[1] = (long)(seg_page_end - file_page_end);
-        args[2] = PROT_READ | PROT_WRITE;
-        args[3] = MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS;
-        args[4] = -1;
-        args[5] = 0;
-
-        uintptr_t bss_map = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
-        if (!bss_map || bss_map == (uintptr_t)MAP_FAILED) {
-          LOGE("remote mmap bss segment failed for phdr %d", i);
-
-
-          args[0] = remote_fd;
-
-          remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
-          free(phdr);
-          close(fd);
-
-          return false;
-        }
-      }
-    } else {
-      off_t seg_offset = (off_t)phdr[i].p_offset;
-      off_t file_page_offset = (off_t)page_start((uintptr_t)seg_offset, page_size);
-      uintptr_t file_end = (uintptr_t)phdr[i].p_vaddr + (uintptr_t)phdr[i].p_filesz + load_bias;
-      uintptr_t file_page_end = page_end(file_end, page_size);
-
-      if (phdr[i].p_filesz > 0) {
-
-        size_t file_map_len = (size_t)(file_page_end - seg_page);
-        args[0] = (long)seg_page;
-        args[1] = (long)file_map_len;
-        args[2] = PROT_READ | PROT_WRITE;
-        args[3] = MAP_FIXED | MAP_PRIVATE;
-        args[4] = remote_fd;
-        args[5] = remote_mmap_offset_arg(file_page_offset, page_size);
-
-        uintptr_t seg_map = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
-        if (!seg_map || seg_map == (uintptr_t)MAP_FAILED) {
-          LOGE("remote mmap file-backed segment failed for phdr %d", i);
-
-
-          args[0] = remote_fd;
-
-          remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
-          free(phdr);
-          close(fd);
-
-          return false;
-        }
-      }
-
-      if (seg_page_end > file_page_end) {
-
-        args[0] = (long)file_page_end;
-        args[1] = (long)(seg_page_end - file_page_end);
-        args[2] = PROT_READ | PROT_WRITE;
-        args[3] = MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS;
-        args[4] = -1;
-        args[5] = 0;
-
-        uintptr_t bss_map = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
-        if (!bss_map || bss_map == (uintptr_t)MAP_FAILED) {
-          LOGE("remote mmap bss segment failed for phdr %d", i);
-
-
-          args[0] = remote_fd;
-
-          remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
-          free(phdr);
-          close(fd);
-
-          return false;
-        }
-      }
-    }
-
-    /* INFO: Record segment info for later protection finalization */
+    /* INFO: Map segments directly with their final protection so SELinux never
+               sees a RW -> RX transition on file-backed pages (avoids execmod
+               denials on strict policies). */
     int prot = 0;
-
     if (phdr[i].p_flags & PF_R) prot |= PROT_READ;
     if (phdr[i].p_flags & PF_W) prot |= PROT_WRITE;
     if (phdr[i].p_flags & PF_X) prot |= PROT_EXEC;
 
-    if (segs_count < (sizeof(segs) / sizeof(segs[0]))) {
-      segs[segs_count].addr = seg_page;
-      segs[segs_count].len = seg_page_len;
-      segs[segs_count].final_prot = prot;
-      segs_count++;
+    off_t seg_offset = (off_t)phdr[i].p_offset;
+    off_t file_page_offset = (off_t)page_start((uintptr_t)seg_offset, page_size);
+    uintptr_t file_end = (uintptr_t)phdr[i].p_vaddr + (uintptr_t)phdr[i].p_filesz + load_bias;
+    uintptr_t file_page_end = page_end(file_end, page_size);
+
+    if (phdr[i].p_filesz > 0) {
+      size_t file_map_len = (size_t)(file_page_end - seg_page);
+      args[0] = (long)seg_page;
+      args[1] = (long)file_map_len;
+      args[2] = prot;
+      args[3] = MAP_FIXED | MAP_PRIVATE;
+      args[4] = remote_fd;
+      args[5] = remote_mmap_offset_arg(file_page_offset, page_size);
+
+      uintptr_t seg_map = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
+      if (!seg_map || seg_map == (uintptr_t)MAP_FAILED) {
+        LOGE("remote mmap %sfile-backed segment failed for phdr %d", is_writable ? "writable " : "", i);
+
+        args[0] = (long)remote_base;
+        args[1] = (long)map_size;
+        remote_syscall(pid, regs, syscall_gadget, SYS_munmap, args, 2);
+
+        args[0] = remote_fd;
+        remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+
+        free(phdr);
+        close(fd);
+
+        return false;
+      }
+
+      /* INFO: Zero-fill the tail of the last page (p_memsz - p_filesz within page). */
+      if (is_writable && file_page_end > file_end) {
+        size_t tail_len = (size_t)(file_page_end - file_end);
+        char *zeros = (char *)calloc(1, tail_len);
+        if (!zeros || write_proc(pid, file_end, zeros, tail_len) != (ssize_t)tail_len) {
+          LOGE("Failed to zero tail for phdr %d", i);
+
+          if (zeros) free(zeros);
+
+          args[0] = (long)remote_base;
+          args[1] = (long)map_size;
+          remote_syscall(pid, regs, syscall_gadget, SYS_munmap, args, 2);
+
+          args[0] = remote_fd;
+          remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+
+          free(phdr);
+          close(fd);
+
+          return false;
+        }
+
+        free(zeros);
+      }
+    }
+
+    if (seg_page_end > file_page_end) {
+      args[0] = (long)file_page_end;
+      args[1] = (long)(seg_page_end - file_page_end);
+      args[2] = prot;
+      args[3] = MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS;
+      args[4] = -1;
+      args[5] = 0;
+
+      uintptr_t bss_map = (uintptr_t)remote_syscall(pid, regs, syscall_gadget, SYS_mmap, args, 6);
+      if (!bss_map || bss_map == (uintptr_t)MAP_FAILED) {
+        LOGE("remote mmap bss segment failed for phdr %d", i);
+
+        args[0] = (long)remote_base;
+        args[1] = (long)map_size;
+        remote_syscall(pid, regs, syscall_gadget, SYS_munmap, args, 2);
+
+        args[0] = remote_fd;
+        remote_syscall(pid, regs, syscall_gadget, SYS_close, args, 1);
+
+        free(phdr);
+        close(fd);
+
+        return false;
+      }
     }
   }
 
@@ -1049,32 +989,6 @@ bool remote_csoloader_load_and_resolve_entry(int pid, struct user_regs_struct *r
     close(fd);
 
     return false;
-  }
-
-  /* INFO: Finalize segment protections after relocations */
-  for (size_t i = 0; i < segs_count; i++) {
-
-    args[0] = (long)segs[i].addr;
-    args[1] = (long)segs[i].len;
-    args[2] = segs[i].final_prot;
-
-    long mp_ret = remote_syscall(pid, regs, syscall_gadget, SYS_mprotect, args, 3);
-    if (mp_ret < 0) {
-      LOGE("Failed to set final protections for segment at %p: %ld", (void *)segs[i].addr, mp_ret);
-
-
-      args[0] = (long)remote_base;
-      args[1] = (long)map_size;
-
-      remote_syscall(pid, regs, syscall_gadget, SYS_munmap, args, 2);
-
-      free((void *)needed_paths);
-      elf_dyn_info_destroy(&dinfo);
-      free(phdr);
-      close(fd);
-
-      return false;
-    }
   }
 
   ElfW(Addr) entry_value = 0;
