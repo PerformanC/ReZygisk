@@ -630,11 +630,20 @@ void sigchld_listener_callback() {
     }
 
     int pid;
+    int waitpid_err_streak = 0;
     while ((pid = waitpid(-1, &sigchld_status, __WALL | WNOHANG)) != 0) {
       if (pid == -1) {
         if (tracing_state == STOPPED && errno == ECHILD) break;
         PLOGE("waitpid");
+        if (++waitpid_err_streak >= 10) {
+          LOGE("waitpid error streak=%d errno=%d, backing off", waitpid_err_streak, errno);
+          usleep(50000);
+          break;
+        }
+        usleep(10000);
+        continue;
       }
+      waitpid_err_streak = 0;
 
       if (pid == 1) {
         if (STOPPED_WITH(SIGTRAP, PTRACE_EVENT_FORK)) {

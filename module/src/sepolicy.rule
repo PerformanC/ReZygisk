@@ -16,7 +16,8 @@ allow zygote ksu {lnk_file file} read
 allow zygote adb_data_file dir search
 allow zygote adb_data_file file *
 allow zygote proc file {read open}
-allow zygote nsfs file {read open}
+# Disabled for Linux 3.18.140 (nsfs introduced in 3.19)
+# allow zygote nsfs file {read open}
 allow zygote zygote process execmem
 allow system_server system_server process execmem
 allow zygote tmpfs file *
