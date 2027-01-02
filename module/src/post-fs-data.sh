@@ -57,12 +57,16 @@ else
   CPU_ABIS=$CPU_ABIS_PROP1
 fi
 
+LOG_8890=/data/local/tmp/rezygisk_8890.log
+echo "=== [$(date)] post-fs-data start pid=$$ abis=$CPU_ABIS ===" >> "$LOG_8890"
 if [[ "$CPU_ABIS" == *"arm64-v8a"* || "$CPU_ABIS" == *"x86_64"* ]]; then
-  ./bin/zygisk-ptrace64 monitor &
+  ./bin/zygisk-ptrace64 monitor >> "$LOG_8890" 2>&1 &
+  echo "[$(date)] started zygisk-ptrace64 pid=$!" >> "$LOG_8890"
 else
   # INFO: Device is 32-bit only
 
-  ./bin/zygisk-ptrace32 monitor &
+  ./bin/zygisk-ptrace32 monitor >> "$LOG_8890" 2>&1 &
+  echo "[$(date)] started zygisk-ptrace32 pid=$!" >> "$LOG_8890"
 fi
 
 exit 0
