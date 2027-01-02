@@ -37,6 +37,18 @@ create_sys_perm() {
 }
 
 export TMP_PATH=/data/adb/rezygisk
+
+# INFO: A soft reboot can rerun this script while the monitor still owns its socket.
+#       Check the kernel table too: the socket file alone can survive a full reboot.
+if [ -S "$TMP_PATH/init_monitor" ]; then
+  if grep -q " $TMP_PATH/init_monitor$" /proc/net/unix; then
+    exit 0
+  elif [ "$?" -ne 1 ]; then
+    # INFO: A failed lookup is not proof that the socket is stale.
+    exit 1
+  fi
+fi
+
 rm -rf "$TMP_PATH"
 
 create_sys_perm $TMP_PATH
